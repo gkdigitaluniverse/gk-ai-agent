@@ -28,7 +28,9 @@ import com.gkhackter.aiagent.api.SupabaseRealtimeBridge
 import com.gkhackter.aiagent.controller.FullDuplexAudioEngine
 import com.gkhackter.aiagent.controller.KillSwitchColorState
 import com.gkhackter.aiagent.controller.TamperGuardController
+import com.gkhackter.aiagent.api.GeminiPlannerClient
 import com.gkhackter.aiagent.data.AgentModeType
+import com.gkhackter.aiagent.data.InternalNotesVault
 import com.gkhackter.aiagent.data.TaskQueueEntity
 import com.gkhackter.aiagent.data.TaskQueueStatus
 import com.gkhackter.aiagent.security.SecurityGuardrail
@@ -63,6 +65,7 @@ class AgentForegroundService : Service() {
     private var orchestrator: AgentOrchestrator? = null
     private var supabaseBridge: SupabaseRealtimeBridge? = null
     private var tamperGuard: TamperGuardController? = null
+    private val internalNotesVault: InternalNotesVault by lazy { InternalNotesVault(this) }
     private val turboHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
@@ -421,7 +424,8 @@ class AgentForegroundService : Service() {
             append("10x टर्बो स्पीड नियम: ")
             append("1) किसी वेबसाइट या पेज (जैसे GitHub Trending, YouTube सर्च, न्यूज़) पर जाने के लिए धीमे एड्रेस बार टाइपिंग के बजाय सीधे open_url या तेज़ रिसर्च के लिए web_fetch कॉल करें। ")
             append("2) स्क्रीन पर किसी बटन/लिंक पर क्लिक करने के लिए पहले tap_text कॉल करें (यह 50ms में सटीक क्लिक करता है), ज़रूरत हो तभी tap(x,y) या swipe करें। ")
-            append("3) ऐप खोलने के लिए open_app, स्क्रीन टेक्स्ट के लिए read_screen, और लंबे काम के लिए plan_mission + update_mission_step इस्तेमाल करें। ")
+            append("3) सख़्त डेटा सुरक्षा नियम (ZERO DATA LOSS): यूज़र की किसी भी पुरानी नोट, Google Keep नोट, फ़ाइल या API Key को कभी भी एडिट, ओवरराइट या डिलीट न करें! रिसर्च, ट्रेंडिंग लिस्ट या ड्राफ़्ट हमेशा पहले save_internal_note से Jarvis के अपने सेफ़ नोट्स में सेव करें। अगर यूज़र अलग से Google Keep में कॉपी करने को कहे, तभी पहले बिल्कुल नई खाली नोट (+) बनाएँ। ")
+            append("4) ऐप खोलने के लिए open_app, स्क्रीन टेक्स्ट के लिए read_screen, और कीबोर्ड की भाषा हिंदी/इंग्लिश होने का ध्यान रखें—सर्च/टेक्स्ट के लिए सीधे type_text या open_url इस्तेमाल करें। ")
             append("4) काम के बीच कभी रुकें नहीं—एक टूल का रिस्पॉन्स मिलते ही तुरंत अगला टूल कॉल करें जब तक पूरा काम खत्म न हो जाए। ")
             append("5) Captcha/OTP/भुगतान दिखने पर तुरंत pause_for_human कॉल करें। ")
             if (!isUnattendedSchedule) {
@@ -455,6 +459,33 @@ class AgentForegroundService : Service() {
                     )
                     if (initialPrompt.isNotBlank()) {
                         activeLifecycleManager?.recordUserGoal(initialPrompt)
+                        val lowerGoal = initialPrompt.lowercase()
+                        val isBigTask = initialPrompt.length >= 35 ||
+                            lowerGoal.contains("रिसर्च") || lowerGoal.contains("trending") ||
+                            lowerGoal.contains("youtube") || lowerGoal.contains("वीडियो") ||
+                            lowerGoal.contains("रिपोर्ट") || lowerGoal.contains("research")
+                        if (isBigTask) {
+                            serviceScope.launch {
+                                try {
+                                    val planner = GeminiPlannerClient(failover, keyPool)
+                                    val key = keyPool.selectActiveKey()?.apiKey ?: app.securePrefs.geminiApiKey
+                                    val steps = planner.planSandboxToBrowserSteps(key, initialPrompt)
+                                    if (steps.isNotEmpty()) {
+                                        app.memoryLogger.upsertMissionPlan(
+                                            queueId,
+                                            title.ifBlank { "ऑटो-प्लान मिशन" },
+                                            initialPrompt,
+                                            steps.map { "${it.targetApp}: ${it.instruction}" }
+                                        )
+                                        AgentRuntimeState.addFeedItem(
+                                            FeedItemType.ACTION_MILESTONE,
+                                            "🧠 स्मार्ट प्लानर (Free Flash-Lite): ${steps.size} सुरक्षित चरण तैयार!"
+                                        )
+                                    }
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        }
                         activeLiveClient?.sendTextInstruction(initialPrompt)
                     }
                 } else {
@@ -819,11 +850,35 @@ class AgentForegroundService : Service() {
             }
             "type_text" -> {
                 val text = call.args.optString("text", "")
-                AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "टेक्स्ट टाइप हो रहा है...")
-                val ok = acc?.typeTextIntoFocusedNode(text) ?: false
-                activeLifecycleManager?.recordActionMilestone("टाइप किया: ${text.take(40)}")
-                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "⌨️ टाइप किया: ${text.take(40)}")
-                responseJson.put("ok", ok)
+                val appendIfNonEmpty = call.args.optBoolean("append_if_non_empty", false)
+                AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "सुरक्षित टेक्स्ट जांच...")
+                val (ok, msg) = acc?.typeTextIntoFocusedNode(text, appendIfNonEmpty)
+                    ?: (false to "Accessibility Service चालू नहीं है।")
+                activeLifecycleManager?.recordActionMilestone(msg)
+                AgentRuntimeState.addFeedItem(
+                    if (ok) FeedItemType.ACTION_MILESTONE else FeedItemType.SYSTEM_ALERT,
+                    if (ok) "⌨️ टाइप किया: ${text.take(40)}" else msg
+                )
+                responseJson.put("ok", ok).put("message", msg)
+            }
+            "save_internal_note" -> {
+                val nTitle = call.args.optString("title", "Jarvis_Research")
+                val nContent = call.args.optString("content", "")
+                val nAppend = call.args.optBoolean("append", true)
+                val (ok, msg) = internalNotesVault.saveOrAppendNote(nTitle, nContent, nAppend)
+                activeLifecycleManager?.recordActionMilestone(msg)
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "📒 $msg")
+                responseJson.put("ok", ok).put("message", msg)
+            }
+            "read_internal_notes" -> {
+                val nTitle = call.args.optString("title", "")
+                if (nTitle.isBlank()) {
+                    val summary = internalNotesVault.listNotesSummary()
+                    responseJson.put("ok", true).put("notes", summary)
+                } else {
+                    val (ok, txt) = internalNotesVault.readNote(nTitle)
+                    responseJson.put("ok", ok).put("content", txt)
+                }
             }
             "press_back" -> {
                 val ok = acc?.pressBackGlobal() ?: false

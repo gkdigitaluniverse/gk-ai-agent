@@ -487,18 +487,58 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun typeTextIntoFocusedNode(text: String): Boolean {
+    fun typeTextIntoFocusedNode(text: String, appendIfNonEmpty: Boolean = false): Pair<Boolean, String> {
         return try {
             markAgentActionWindow(2_000L)
-            val root = rootInActiveWindow ?: return false
-            val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
-            if (focused.isPassword) return false
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            val root = rootInActiveWindow ?: return false to "सक्रिय स्क्रीन नहीं मिली।"
+            val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                ?: return false to "कोई टेक्स्ट बॉक्स फ़ोकस में नहीं है।"
+            if (focused.isPassword) {
+                return false to "सुरक्षा रोक: पासवर्ड फ़ील्ड में टाइप करना बंद है।"
             }
-            focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        } catch (_: Throwable) {
-            false
+
+            val pkg = root.packageName?.toString()?.lowercase().orEmpty()
+            val rawExisting = focused.text?.toString().orEmpty()
+            val hintText = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                focused.hintText?.toString().orEmpty()
+            } else ""
+            val isRealExistingData = rawExisting.isNotBlank() &&
+                rawExisting.trim() != hintText.trim()
+
+            // HARD ZERO-DATA-LOSS GUARD: NEVER overwrite existing user notes, docs, or API keys!
+            val sensitiveKeyMarkers = listOf("aiza", "sk-", "ghp_", "eyj", "api_key", "apikey", "secret", "token", "supabase", "cloudflare", "password", "key")
+            val lowerExisting = rawExisting.lowercase()
+            if (isRealExistingData && sensitiveKeyMarkers.any { lowerExisting.contains(it) }) {
+                AgentRuntimeState.addFeedItem(
+                    FeedItemType.SYSTEM_ALERT,
+                    "🛡️ सुरक्षा रोक: इस नोट में API Key/गोपनीय डेटा मिला — उसे बिल्कुल नहीं छुआ गया!"
+                )
+                return false to "सुरक्षा रोक: इस बॉक्स में API Key या गोपनीय डेटा है! इसे बिल्कुल न छुएँ—नई खाली नोट बनाएँ या save_internal_note से सेव करें।"
+            }
+
+            val isProtectedNoteApp = pkg.contains("keep") || pkg.contains("note") || pkg.contains("docs") || pkg.contains("notion") || pkg.contains("obsidian")
+            if (isRealExistingData) {
+                if (!appendIfNonEmpty || isProtectedNoteApp) {
+                    AgentRuntimeState.addFeedItem(
+                        FeedItemType.SYSTEM_ALERT,
+                        "🛡️ डेटा सुरक्षा रोक: पुरानी नोट/टेक्स्ट मौजूद था — ओवरराइट रोका गया!"
+                    )
+                    return false to "डेटा सुरक्षा रोक: इस बॉक्स में पहले से यूज़र का डेटा मौजूद है (ओवरराइट सख़्त मना है)। कृपया save_internal_note टूल से Jarvis के अपने सेफ़ नोट्स में सेव करें या एक बिल्कुल नई खाली नोट बनाएँ।"
+                }
+            }
+
+            val finalText = if (isRealExistingData && appendIfNonEmpty) {
+                "$rawExisting\n$text"
+            } else {
+                text
+            }
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText)
+            }
+            val ok = focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            if (ok) true to "टेक्स्ट सुरक्षित रूप से लिखा गया।" else false to "टेक्स्ट लिखना विफल रहा।"
+        } catch (t: Throwable) {
+            false to "टाइप त्रुटि: ${t.message}"
         }
     }
 

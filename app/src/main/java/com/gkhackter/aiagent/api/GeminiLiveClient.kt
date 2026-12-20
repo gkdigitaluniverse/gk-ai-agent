@@ -341,9 +341,30 @@ class GeminiLiveClient(
             .put(
                 decl(
                     "type_text",
-                    "Type text into focused non-password input box",
-                    JSONObject().put("text", JSONObject().put("type", "STRING")),
+                    "SAFETY LOCK: Type text ONLY into an EMPTY/NEW non-password input box (e.g. search bar or blank new note). NEVER overwrites existing user notes or API keys! For saving research/notes/drafts, ALWAYS call save_internal_note FIRST.",
+                    JSONObject()
+                        .put("text", JSONObject().put("type", "STRING"))
+                        .put("append_if_non_empty", JSONObject().put("type", "BOOLEAN")),
                     listOf("text")
+                )
+            )
+            .put(
+                decl(
+                    "save_internal_note",
+                    "PRIMARY SAFE NOTES: Save or append research, trending lists, hooks, or reports safely inside GK Jarvis's own built-in Notes Vault (ZERO risk of overwriting user's Google Keep notes or API keys!).",
+                    JSONObject()
+                        .put("title", JSONObject().put("type", "STRING"))
+                        .put("content", JSONObject().put("type", "STRING"))
+                        .put("append", JSONObject().put("type", "BOOLEAN")),
+                    listOf("title", "content")
+                )
+            )
+            .put(
+                decl(
+                    "read_internal_notes",
+                    "List all saved notes in GK Jarvis's own built-in Notes Vault, or read a specific note by title.",
+                    JSONObject().put("title", JSONObject().put("type", "STRING")),
+                    emptyList()
                 )
             )
             .put(
