@@ -253,9 +253,17 @@ class GeminiLiveClient(
                 )
             )
 
+        // Official Gemini Live API contextWindowCompression (slidingWindow) prevents hitting 128K in ~2 min on audio+video
+        setup.put(
+            "contextWindowCompression",
+            JSONObject().put("slidingWindow", JSONObject())
+        )
+        // Always include sessionResumption ({} on first connect) so server emits reusable handles across GoAway/reconnects
+        val resumptionObj = JSONObject()
         if (!resumptionHandle.isNullOrBlank()) {
-            setup.put("sessionResumption", JSONObject().put("handle", resumptionHandle))
+            resumptionObj.put("handle", resumptionHandle)
         }
+        setup.put("sessionResumption", resumptionObj)
         return JSONObject().put("setup", setup)
     }
 

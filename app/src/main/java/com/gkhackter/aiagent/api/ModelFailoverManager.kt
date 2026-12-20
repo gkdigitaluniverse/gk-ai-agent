@@ -5,8 +5,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Manages lawful single-project model failover across editable model IDs.
- * Live chain default: gemini-2.5-flash-native-audio-preview-12-2025 -> gemini-4-live -> gemini-3.8-live -> gemini-live-1
- * Planner chain default: gemini-3.5-flash-lite -> gemini-3.1-flash-lite -> gemini-helium
+ * Live chain default (Unlimited RPD free tier): gemini-2.5-flash-native-audio-preview-12-2025 -> gemini-2.5-flash-native-audio-dialog (1M TPM) -> gemini-3.8-live -> gemini-4-live -> gemini-3-flash-live -> gemini-3.8-live-extended-thinking
+ * Planner chain default (high RPD free tier): gemma-4-31b (14.4K RPD) -> gemma-4-26b (14.4K RPD) -> gemini-3.5-flash-lite -> gemini-3.1-flash-lite
  */
 class ModelFailoverManager(
     private val prefs: SecurePreferences,

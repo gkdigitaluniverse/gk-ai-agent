@@ -197,7 +197,7 @@ class SessionLifecycleManager(
                     scheduleReconnect(
                         systemInstruction = systemInstruction,
                         isPoisoned1011 = false,
-                        tryHandle = false,
+                        tryHandle = !lastResumptionHandle.isNullOrBlank(),
                         delayMs = 200L
                     )
                 }

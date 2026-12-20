@@ -284,8 +284,8 @@ class SecurePreferences(context: Context) {
         val ALLOWED_VOICES = listOf("Charon", "Fenrir", "Puck", "Aoede", "Kore")
 
         const val DEFAULT_LIVE_MODELS =
-            "gemini-2.5-flash-native-audio-preview-12-2025,gemini-live-1,gemini-4-live,gemini-3.8-live,gemini-3.1-flash-live-preview"
+            "gemini-2.5-flash-native-audio-preview-12-2025,gemini-2.5-flash-native-audio-dialog,gemini-3.8-live,gemini-4-live,gemini-3-flash-live,gemini-3.8-live-extended-thinking"
         const val DEFAULT_PLANNER_MODELS =
-            "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-helium"
+            "gemma-4-31b,gemma-4-26b,gemini-3.5-flash-lite,gemini-3.1-flash-lite"
     }
 }
