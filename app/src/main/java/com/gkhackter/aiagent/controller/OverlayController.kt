@@ -687,8 +687,8 @@ class OverlayController(
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = (58 * d).toInt()
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = (38 * d).toInt()
         }
 
         try {

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -42,6 +43,8 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -74,6 +77,7 @@ import com.gkhackter.aiagent.ui.screens.OnboardingScreen
 import com.gkhackter.aiagent.ui.screens.SchedulerScreen
 import com.gkhackter.aiagent.ui.screens.SettingsScreen
 import com.gkhackter.aiagent.ui.screens.SetupWizardScreen
+import com.gkhackter.aiagent.ui.theme.BrandGreen
 import com.gkhackter.aiagent.ui.theme.BrandRed
 import com.gkhackter.aiagent.ui.theme.ElectricIndigoSoft
 import com.gkhackter.aiagent.ui.theme.GkAiAgentTheme
@@ -123,14 +127,18 @@ fun GkAiAgentRoot(
 ) {
     val onboardingDone by viewModel.onboardingDone.collectAsState()
     val visualState by viewModel.visualState.collectAsState()
-    val activeKeyLabel by viewModel.activeKeyLabel.collectAsState()
     val appLanguage by viewModel.appLanguage.collectAsState()
     val chatSessions by viewModel.chatSessions.collectAsState()
     val activeChatId by viewModel.activeChatId.collectAsState()
+    val mode1 by viewModel.mode1Enabled.collectAsState()
+    val mode2 by viewModel.mode2Enabled.collectAsState()
+    val wakeWordEnabled by viewModel.wakeWordEnabled.collectAsState()
+    val isSilentLibrary by viewModel.isSilentLibraryMode.collectAsState()
     val isEn = appLanguage == "en"
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var showHistorySheet by remember { mutableStateOf(false) }
+    var showQuickControlsSheet by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -177,7 +185,7 @@ fun GkAiAgentRoot(
                         Icon(
                             imageVector = Icons.Default.Menu,
                             contentDescription = if (isEn) "Chat History" else "चैट हिस्ट्री",
-                            tint = JarvisCyan
+                            tint = TextPrimary
                         )
                     }
                 },
@@ -187,30 +195,15 @@ fun GkAiAgentRoot(
                             text = "GK",
                             color = TextPrimary,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 19.sp
+                            fontSize = 20.sp
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
-                                .size(9.dp)
+                                .size(8.dp)
                                 .clip(CircleShape)
                                 .background(statusDotColor)
                         )
-                        if (activeKeyLabel.isNotBlank()) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = ElectricIndigoSoft.copy(alpha = 0.7f)
-                            ) {
-                                Text(
-                                    text = activeKeyLabel.take(12),
-                                    color = JarvisCyan,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
                     }
                 },
                 actions = {
@@ -224,28 +217,22 @@ fun GkAiAgentRoot(
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = if (isEn) "New Chat" else "नई चैट",
-                            tint = JarvisEmerald
+                            tint = TextPrimary
                         )
                     }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = ElectricIndigoSoft,
-                        modifier = Modifier
-                            .padding(end = 10.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { viewModel.setAppLanguage(if (isEn) "hi" else "en") }
+                    IconButton(
+                        onClick = { showQuickControlsSheet = true },
+                        modifier = Modifier.testTag("btn_quick_controls")
                     ) {
-                        Text(
-                            text = if (isEn) "EN • हिं" else "हिं • EN",
-                            color = JarvisCyan,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = if (isEn) "Controls" else "कंट्रोल",
+                            tint = JarvisCyan
                         )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = ObsidianSurface,
+                    containerColor = ObsidianBg,
                     titleContentColor = TextPrimary
                 )
             )
@@ -309,7 +296,101 @@ fun GkAiAgentRoot(
         }
     }
 
-    // Phase 2: Gemini-Style Chat History Bottom Sheet
+    // 1-Tap Quick Controls Bottom Sheet (keeps main Home screen pure & minimal like Gemini)
+    if (showQuickControlsSheet) {
+        val controlsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showQuickControlsSheet = false },
+            sheetState = controlsSheetState,
+            containerColor = ObsidianSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isEn) "Quick Controls" else "क्विक कंट्रोल",
+                        color = TextPrimary,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 18.sp
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ElectricIndigoSoft,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { viewModel.setAppLanguage(if (isEn) "hi" else "en") }
+                    ) {
+                        Text(
+                            text = if (isEn) "EN • हिं" else "हिं • EN",
+                            color = JarvisCyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+
+                QuickControlRow(
+                    title = if (isEn) "AI Control" else "AI कंट्रोल",
+                    subtitle = if (isEn) "Voice & screen agent actions" else "आवाज़ और स्क्रीन से काम करे",
+                    checked = mode1,
+                    accent = JarvisBlue,
+                    tag = "switch_mode1",
+                    onCheckedChange = { viewModel.setMode1(it) }
+                )
+                QuickControlRow(
+                    title = if (isEn) "Watchdog (0 API)" else "वॉचडॉग (बिना इंटरनेट)",
+                    subtitle = if (isEn) "Auto-tap Allow / Permission prompts" else "अनुमति दें बटन अपने आप दबाए",
+                    checked = mode2,
+                    accent = BrandGreen,
+                    tag = "switch_mode2",
+                    onCheckedChange = { viewModel.setMode2(it) }
+                )
+                QuickControlRow(
+                    title = if (isEn) "Jai Shri Ram Wake Word" else "जय श्री राम वेक वर्ड",
+                    subtitle = if (isEn) "Say 'Jai Shri Ram' to start GK" else "'जय श्री राम' बोलने पर GK चालू हो",
+                    checked = wakeWordEnabled,
+                    accent = JarvisCyan,
+                    tag = "switch_wake_word",
+                    onCheckedChange = { viewModel.setWakeWordEnabled(it) }
+                )
+                QuickControlRow(
+                    title = if (isEn) "Silent Mode" else "साइलेंट मोड",
+                    subtitle = if (isEn) "Mute GK spoken replies" else "GK की आवाज़ बंद रखें (सिर्फ़ लिखकर दिखाए)",
+                    checked = isSilentLibrary,
+                    accent = JarvisGold,
+                    tag = "switch_silent_mode",
+                    onCheckedChange = { viewModel.setSilentLibraryMode(it) }
+                )
+
+                Button(
+                    onClick = { showQuickControlsSheet = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisBlue),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 14.dp)
+                        .testTag("btn_close_quick_controls")
+                ) {
+                    Text(
+                        text = if (isEn) "Done" else "हो गया",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+
+    // Gemini-Style Chat History Bottom Sheet
     if (showHistorySheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -355,9 +436,9 @@ fun GkAiAgentRoot(
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = if (isEn) {
-                        "New chats use only your User Profile Memory. Tap any past chat to resume with its own isolated memory."
+                        "Tap any past chat to resume with its full saved history."
                     } else {
-                        "नई चैट में सिर्फ़ आपकी प्रोफ़ाइल मेमोरी जाएगी। पुराना काम जारी रखने के लिए किसी भी पुरानी चैट पर टैप करें।"
+                        "किसी भी पुरानी चैट पर टैप करके उसकी पूरी हिस्ट्री और बातचीत देखें।"
                     },
                     color = TextSecondary,
                     fontSize = 12.sp
@@ -442,6 +523,57 @@ fun GkAiAgentRoot(
                 }
                 Spacer(modifier = Modifier.height(20.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun QuickControlRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    accent: Color,
+    tag: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = ObsidianCard,
+        border = BorderStroke(1.dp, if (checked) accent.copy(alpha = 0.6f) else ObsidianBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { onCheckedChange(!checked) }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                Text(
+                    text = title,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                Text(
+                    text = subtitle,
+                    color = TextSecondary,
+                    fontSize = 11.5.sp
+                )
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                modifier = Modifier.testTag(tag),
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = accent
+                )
+            )
         }
     }
 }

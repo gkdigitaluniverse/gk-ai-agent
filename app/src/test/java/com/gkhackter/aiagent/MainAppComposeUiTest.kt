@@ -15,8 +15,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * End-to-End Jetpack Compose + Robolectric UI verification across Onboarding + GK v4.3 Chat-First Home,
- * Scheduler, Setup Wizard (7 permissions + night-only black overlay), and Settings.
+ * End-to-End Jetpack Compose + Robolectric UI verification across Onboarding + GK v4.4 clean
+ * Chat-First Home, Quick Controls Sheet, Scheduler, Setup Wizard, and Settings.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
@@ -31,13 +31,18 @@ class MainAppComposeUiTest {
         composeRule.onNodeWithTag("onboarding_api_key").assertIsDisplayed()
         composeRule.onNodeWithTag("btn_finish_onboarding").performScrollTo().performClick()
 
-        // 1. Gemini-Style Chat-First Home Screen checks (no scrolling required for top bar / chat / bottom bar!)
+        // 1. Clean Gemini-Style Chat-First Home Screen checks
         composeRule.onNodeWithText("GK").assertIsDisplayed()
-        composeRule.onNodeWithTag("card_live_status").assertIsDisplayed()
         composeRule.onNodeWithTag("chat_transcript_area").assertIsDisplayed()
-        composeRule.onNodeWithTag("switch_mode1").performClick()
-        composeRule.onNodeWithTag("switch_mode2").performClick()
+
+        // Open 1-tap Quick Controls Bottom Sheet and verify all toggles
+        composeRule.onNodeWithTag("btn_quick_controls").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("switch_mode1").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("switch_mode2").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("switch_wake_word").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("btn_close_quick_controls").performClick()
+
+        // Back on pure Home screen: verify voice mic + text composer
         composeRule.onNodeWithTag("btn_voice_mic").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("input_text_command").assertIsDisplayed().performTextInput("Instagram खोलो")
         composeRule.onNodeWithTag("btn_send_command").performClick()

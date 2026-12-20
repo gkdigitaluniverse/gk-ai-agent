@@ -36,15 +36,23 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Generate CI Release Signing Keystore
+      - name: Prepare Release Signing Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          keytool -genkeypair -v \
-            -keystore release.keystore \
-            -storepass "${{ secrets.KEYSTORE_PASSWORD || 'gkhackter2026' }}" \
-            -alias "${{ secrets.KEY_ALIAS || 'gkagent' }}" \
-            -keypass "${{ secrets.KEY_PASSWORD || 'gkhackter2026' }}" \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=GK AI Agent, OU=OpenSource, O=GKHackter, L=Bhuj, ST=Gujarat, C=IN"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "Using fixed KEYSTORE_BASE64 secret for seamless APK updates."
+            echo "$KEYSTORE_BASE64" | base64 --decode > release.keystore
+          else
+            echo "KEYSTORE_BASE64 not set; generating temporary CI keystore."
+            keytool -genkeypair -v \
+              -keystore release.keystore \
+              -storepass "${{ secrets.KEYSTORE_PASSWORD || 'gkhackter2026' }}" \
+              -alias "${{ secrets.KEY_ALIAS || 'gkagent' }}" \
+              -keypass "${{ secrets.KEY_PASSWORD || 'gkhackter2026' }}" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=GK AI Agent, OU=OpenSource, O=GKHackter, L=Bhuj, ST=Gujarat, C=IN"
+          fi
 
       - name: Run Unit, Robolectric & Jetpack Compose UI Tests
         run: ./gradlew testDebugUnitTest

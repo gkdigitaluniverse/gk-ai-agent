@@ -11,7 +11,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +27,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -37,8 +35,6 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,8 +43,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -77,17 +71,14 @@ import com.gkhackter.aiagent.ui.MainViewModel
 import com.gkhackter.aiagent.ui.theme.BrandAmber
 import com.gkhackter.aiagent.ui.theme.BrandAmberSoft
 import com.gkhackter.aiagent.ui.theme.BrandGreen
-import com.gkhackter.aiagent.ui.theme.BrandGreenSoft
 import com.gkhackter.aiagent.ui.theme.BrandRed
 import com.gkhackter.aiagent.ui.theme.BrandRedSoft
-import com.gkhackter.aiagent.ui.theme.ElectricIndigoSoft
 import com.gkhackter.aiagent.ui.theme.JarvisBlue
 import com.gkhackter.aiagent.ui.theme.JarvisCrimson
 import com.gkhackter.aiagent.ui.theme.JarvisCyan
 import com.gkhackter.aiagent.ui.theme.JarvisEmerald
 import com.gkhackter.aiagent.ui.theme.JarvisGold
 import com.gkhackter.aiagent.ui.theme.JarvisPurple
-import com.gkhackter.aiagent.ui.theme.JarvisSlate
 import com.gkhackter.aiagent.ui.theme.ObsidianBg
 import com.gkhackter.aiagent.ui.theme.ObsidianBorder
 import com.gkhackter.aiagent.ui.theme.ObsidianCard
@@ -100,11 +91,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * GK v4.3 Ultra-Simple Gemini-Style Chat-First HomeScreen:
- * - Zero cluttered dashboard walls: full-screen conversation transcript front-and-center.
- * - Tapping any chat in Chat History immediately shows the ENTIRE prompt -> actions -> reply history.
- * - Compact 1-row quick toggles (AI, Watchdog, जय श्री राम) at the top.
- * - Fixed bottom composer bar with text input, send, and a big 1-tap Start/Stop Live Voice button.
+ * GK v4.4 Ultra-Clean Gemini-Style Chat-First HomeScreen:
+ * - Pure, airy conversation screen with zero clutter bars or technical badges.
+ * - Quick toggles (AI, Watchdog, जय श्री राम, Silent Mode) live in the 1-tap TopBar Controls sheet.
+ * - Live slim status strip appears cleanly ONLY while a session is active.
  */
 @Composable
 fun HomeScreen(
@@ -118,14 +108,9 @@ fun HomeScreen(
     val statusBanner by viewModel.statusBanner.collectAsState()
     val isSessionActive by viewModel.isSessionActive.collectAsState()
     val isMicMuted by viewModel.isMicMuted.collectAsState()
-    val isSilentLibrary by viewModel.isSilentLibraryMode.collectAsState()
     val audioAmplitude by viewModel.audioAmplitude.collectAsState()
     val missionSteps by viewModel.missionSteps.collectAsState()
     val feed by viewModel.liveFeed.collectAsState()
-    val mode1 by viewModel.mode1Enabled.collectAsState()
-    val mode2 by viewModel.mode2Enabled.collectAsState()
-    val wakeWordEnabled by viewModel.wakeWordEnabled.collectAsState()
-    val activeChatTitle by viewModel.activeChatTitle.collectAsState()
     val userName by viewModel.userDisplayName.collectAsState()
     val perms by viewModel.permissions.collectAsState()
     val apiKey by viewModel.geminiApiKey.collectAsState()
@@ -172,143 +157,80 @@ fun HomeScreen(
             .fillMaxSize()
             .background(ObsidianBg)
     ) {
-        // 1. Compact Slim Status Bar + Active Chat Header
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-                .testTag("card_live_status"),
-            shape = RoundedCornerShape(16.dp),
-            color = ObsidianCard,
-            border = BorderStroke(1.dp, if (isSessionActive) statusAccent.copy(alpha = 0.65f) else ObsidianBorder)
-        ) {
-            Row(
+        // 1. Slim Live Status Pill (shown ONLY when voice/agent session is active)
+        if (isSessionActive) {
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .testTag("card_live_status"),
+                shape = RoundedCornerShape(20.dp),
+                color = ObsidianCard,
+                border = BorderStroke(1.dp, statusAccent.copy(alpha = 0.6f))
             ) {
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(statusAccent)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column {
-                        Text(
-                            text = activeChatTitle,
-                            color = TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(statusAccent)
                         )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = statusBanner,
-                            color = if (isSessionActive) statusAccent else TextMuted,
-                            fontSize = 11.sp,
+                            color = statusAccent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (isSessionActive) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isMicMuted) BrandGreen else BrandRed,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { viewModel.toggleMicMute() }
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isMicMuted) Icons.Default.Mic else Icons.Default.MicOff,
-                                    contentDescription = "माइक चालू या बंद",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (isMicMuted) (if (isEn) "Mic ON" else "माइक चालू") else (if (isEn) "Mic OFF" else "माइक बंद"),
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                    IconButton(
-                        onClick = { viewModel.setSilentLibraryMode(!isSilentLibrary) },
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isMicMuted) BrandGreen else BrandRed,
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(if (isSilentLibrary) ElectricIndigoSoft else ObsidianCardAlt)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { viewModel.toggleMicMute() }
                     ) {
-                        Icon(
-                            imageVector = if (isSilentLibrary) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                            contentDescription = "साइलेंट मोड",
-                            tint = if (isSilentLibrary) JarvisCyan else TextSecondary,
-                            modifier = Modifier.size(17.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isMicMuted) Icons.Default.Mic else Icons.Default.MicOff,
+                                contentDescription = "माइक चालू या बंद",
+                                tint = Color.White,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (isMicMuted) (if (isEn) "Mic ON" else "माइक चालू") else (if (isEn) "Mute" else "म्यूट"),
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // 2. Always-Visible 3-Column Quick Toggle Pills (AI • Watchdog • जय श्री राम)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 3.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CompactEngineChip(
-                label = if (isEn) "AI" else "AI कंट्रोल",
-                checked = mode1,
-                accentColor = JarvisBlue,
-                tag = "switch_mode1",
-                modifier = Modifier.weight(1f),
-                onCheckedChange = { viewModel.setMode1(it) }
-            )
-            CompactEngineChip(
-                label = if (isEn) "Watchdog" else "वॉचडॉग",
-                checked = mode2,
-                accentColor = BrandGreen,
-                tag = "switch_mode2",
-                modifier = Modifier.weight(1f),
-                onCheckedChange = { viewModel.setMode2(it) }
-            )
-            CompactEngineChip(
-                label = if (isEn) "Jai Shri Ram" else "जय श्री राम",
-                checked = wakeWordEnabled,
-                accentColor = JarvisCyan,
-                tag = "switch_wake_word",
-                modifier = Modifier.weight(1f),
-                onCheckedChange = { viewModel.setWakeWordEnabled(it) }
-            )
-        }
-
-        // 3. Compact Setup Warning Banner (shown ONLY when API key or core permissions missing)
+        // 2. Compact Setup Warning Banner (shown ONLY when API key or core permissions missing)
         if (apiKey.isBlank() || !perms.coreLiveReady) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(14.dp),
                 color = BrandAmberSoft,
                 border = BorderStroke(1.dp, BrandAmber.copy(alpha = 0.55f))
@@ -328,7 +250,7 @@ fun HomeScreen(
                             Icons.Default.Warning,
                             contentDescription = null,
                             tint = BrandAmber,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
@@ -339,7 +261,7 @@ fun HomeScreen(
                             },
                             color = TextPrimary,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -347,7 +269,7 @@ fun HomeScreen(
                     Button(
                         onClick = if (apiKey.isBlank()) onOpenSettings else onOpenSetup,
                         colors = ButtonDefaults.buttonColors(containerColor = BrandAmber),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Text(
@@ -361,24 +283,24 @@ fun HomeScreen(
             }
         }
 
-        // 4. Compact Mission Progress Strip (only if a multi-step plan is running)
+        // 3. Compact Mission Progress Strip (only if a multi-step plan is running)
         if (missionSteps.isNotEmpty()) {
             val doneCount = missionSteps.count { it.status == "DONE" }
             val current = missionSteps.firstOrNull { it.status == "IN_PROGRESS" }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(12.dp),
                 color = ObsidianCard,
-                border = BorderStroke(1.dp, JarvisPurple.copy(alpha = 0.55f))
+                border = BorderStroke(1.dp, JarvisPurple.copy(alpha = 0.45f))
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "📋 $doneCount/${missionSteps.size}",
+                        text = "$doneCount/${missionSteps.size}",
                         color = JarvisCyan,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 12.sp
@@ -395,7 +317,7 @@ fun HomeScreen(
             }
         }
 
-        // 5. FULL-SCREEN CHAT AREA (Gemini / ChatGPT style — shows ENTIRE chat history immediately!)
+        // 4. FULL-SCREEN AIRY CHAT AREA (Gemini / ChatGPT style)
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -406,13 +328,13 @@ fun HomeScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 24.dp),
+                        .padding(horizontal = 28.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(84.dp)
+                            .size(72.dp)
                             .scale(idleGlow)
                             .clip(CircleShape)
                             .background(
@@ -420,66 +342,60 @@ fun HomeScreen(
                                     colors = listOf(JarvisBlue, Color(0xFF0C1A3D))
                                 )
                             )
-                            .border(2.dp, JarvisCyan.copy(alpha = 0.65f), CircleShape),
+                            .border(1.5.dp, JarvisCyan.copy(alpha = 0.55f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.GraphicEq,
                             contentDescription = "GK",
                             tint = Color.White,
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(34.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(18.dp))
                     Text(
                         text = if (isEn) "Hello $userName" else "नमस्ते $userName",
                         color = TextPrimary,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 24.sp,
                         textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = if (isEn) {
-                            "Tap the blue Mic button to talk live, or type any task below."
-                        } else {
-                            "नीचे नीला माइक दबाकर बोलें, या कोई भी काम लिखकर भेजें।"
-                        },
+                        text = if (isEn) "How can I help right now?" else "आज क्या काम करना है?",
                         color = TextSecondary,
-                        fontSize = 13.5.sp,
+                        fontSize = 15.sp,
                         textAlign = TextAlign.Center
                     )
-                    Spacer(modifier = Modifier.height(22.dp))
+                    Spacer(modifier = Modifier.height(28.dp))
 
                     val suggestions = if (isEn) {
                         listOf(
-                            "🌐 Open Google Flow website",
-                            "📸 Open Instagram & check my profile",
-                            "🎥 Turn on Screen Recording"
+                            "Open Google Flow website",
+                            "Open Instagram & check my profile",
+                            "Turn on Screen Recording"
                         )
                     } else {
                         listOf(
-                            "🌐 Google Flow वेबसाइट खोलो",
-                            "📸 इंस्टाग्राम खोलो और मेरी प्रोफ़ाइल चेक करो",
-                            "🎥 स्क्रीन रिकॉर्डिंग चालू करो"
+                            "Google Flow वेबसाइट खोलो",
+                            "इंस्टाग्राम खोलो और मेरी प्रोफ़ाइल चेक करो",
+                            "स्क्रीन रिकॉर्डिंग चालू करो"
                         )
                     }
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         suggestions.forEach { prompt ->
-                            val cleanPrompt = prompt.substringAfter(" ").trim()
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(18.dp),
                                 color = ObsidianCard,
-                                border = BorderStroke(1.dp, ObsidianBorder),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(18.dp))
                                     .clickable {
-                                        viewModel.sendTextCommand(cleanPrompt)
+                                        viewModel.sendTextCommand(prompt)
                                         if (perms.coreLiveReady && apiKey.isNotBlank()) {
                                             uiScope.launch {
                                                 delay(220L)
@@ -491,9 +407,9 @@ fun HomeScreen(
                                 Text(
                                     text = prompt,
                                     color = TextPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp)
                                 )
                             }
                         }
@@ -505,8 +421,8 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("chat_messages_list"),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(feed, key = { it.id }) { item ->
                         GeminiStyleChatRow(item = item, isEn = isEn)
@@ -515,152 +431,101 @@ fun HomeScreen(
             }
         }
 
-        // 6. Fixed Bottom Gemini-Style Input + Big 1-Tap Live Voice Start/Stop Bar
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = ObsidianSurface,
-            border = BorderStroke(1.dp, ObsidianBorder)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = commandInput,
-                    onValueChange = { commandInput = it },
-                    placeholder = {
-                        Text(
-                            if (isEn) "Ask GK anything..." else "GK से कुछ भी कहें या लिखें...",
-                            color = TextMuted,
-                            fontSize = 13.sp
-                        )
-                    },
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("input_text_command"),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = JarvisCyan,
-                        unfocusedBorderColor = ObsidianBorder,
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary,
-                        focusedContainerColor = ObsidianCard,
-                        unfocusedContainerColor = ObsidianCard
-                    ),
-                    shape = RoundedCornerShape(24.dp)
-                )
-
-                Spacer(modifier = Modifier.width(6.dp))
-
-                IconButton(
-                    onClick = {
-                        if (commandInput.isNotBlank()) {
-                            viewModel.sendTextCommand(commandInput)
-                            commandInput = ""
-                            if (perms.coreLiveReady && apiKey.isNotBlank()) {
-                                uiScope.launch {
-                                    delay(220L)
-                                    onMinimizeToHome()
-                                }
-                            }
-                        }
-                    },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(if (commandInput.isNotBlank()) JarvisBlue else ObsidianCardAlt)
-                        .testTag("btn_send_command")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Send,
-                        contentDescription = "भेजें",
-                        tint = if (commandInput.isNotBlank()) Color.White else TextMuted,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(6.dp))
-
-                // Big 1-tap Live Voice Start / Stop Circle Button
-                Box(
-                    modifier = Modifier
-                        .size(50.dp)
-                        .scale(smoothAmp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isSessionActive) {
-                                Brush.radialGradient(listOf(BrandRed, Color(0xFF991B1B)))
-                            } else {
-                                Brush.radialGradient(listOf(JarvisBlue, Color(0xFF1D4ED8)))
-                            }
-                        )
-                        .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-                        .clickable {
-                            val started = viewModel.startOrStopManualLive()
-                            if (started && perms.coreLiveReady && apiKey.isNotBlank()) {
-                                uiScope.launch {
-                                    delay(220L)
-                                    onMinimizeToHome()
-                                }
-                            }
-                        }
-                        .testTag("btn_voice_mic"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isSessionActive) Icons.Default.Stop else Icons.Default.Mic,
-                        contentDescription = if (isSessionActive) "GK बंद करें" else "GK शुरू करें",
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CompactEngineChip(
-    label: String,
-    checked: Boolean,
-    accentColor: Color,
-    tag: String,
-    modifier: Modifier = Modifier,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (checked) accentColor.copy(alpha = 0.22f) else ObsidianCard,
-        border = BorderStroke(1.dp, if (checked) accentColor.copy(alpha = 0.75f) else ObsidianBorder),
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { onCheckedChange(!checked) }
-            .testTag(tag)
-    ) {
+        // 5. Clean Bottom Floating-Style Composer Bar
         Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 7.dp)
+                .background(ObsidianBg)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            OutlinedTextField(
+                value = commandInput,
+                onValueChange = { commandInput = it },
+                placeholder = {
+                    Text(
+                        if (isEn) "Ask GK anything..." else "GK से कुछ भी कहें...",
+                        color = TextMuted,
+                        fontSize = 14.sp
+                    )
+                },
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("input_text_command"),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = JarvisCyan.copy(alpha = 0.7f),
+                    unfocusedBorderColor = ObsidianBorder,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                    focusedContainerColor = ObsidianCard,
+                    unfocusedContainerColor = ObsidianCard
+                ),
+                shape = RoundedCornerShape(28.dp)
+            )
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            IconButton(
+                onClick = {
+                    if (commandInput.isNotBlank()) {
+                        viewModel.sendTextCommand(commandInput)
+                        commandInput = ""
+                        if (perms.coreLiveReady && apiKey.isNotBlank()) {
+                            uiScope.launch {
+                                delay(220L)
+                                onMinimizeToHome()
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(if (commandInput.isNotBlank()) JarvisBlue else ObsidianCardAlt)
+                    .testTag("btn_send_command")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Send,
+                    contentDescription = "भेजें",
+                    tint = if (commandInput.isNotBlank()) Color.White else TextMuted,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
             Box(
                 modifier = Modifier
-                    .size(7.dp)
+                    .size(48.dp)
+                    .scale(smoothAmp)
                     .clip(CircleShape)
-                    .background(if (checked) accentColor else TextMuted)
-            )
-            Spacer(modifier = Modifier.width(5.dp))
-            Text(
-                text = label,
-                color = if (checked) TextPrimary else TextMuted,
-                fontSize = 11.sp,
-                fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+                    .background(
+                        if (isSessionActive) {
+                            Brush.radialGradient(listOf(BrandRed, Color(0xFF991B1B)))
+                        } else {
+                            Brush.radialGradient(listOf(JarvisBlue, Color(0xFF1D4ED8)))
+                        }
+                    )
+                    .clickable {
+                        val started = viewModel.startOrStopManualLive()
+                        if (started && perms.coreLiveReady && apiKey.isNotBlank()) {
+                            uiScope.launch {
+                                delay(220L)
+                                onMinimizeToHome()
+                            }
+                        }
+                    }
+                    .testTag("btn_voice_mic"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isSessionActive) Icons.Default.Stop else Icons.Default.Mic,
+                    contentDescription = if (isSessionActive) "GK बंद करें" else "GK शुरू करें",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
         }
     }
 }
@@ -674,25 +539,17 @@ private fun GeminiStyleChatRow(item: AgentFeedItem, isEn: Boolean) {
                 horizontalArrangement = Arrangement.End
             ) {
                 Surface(
-                    shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
                     color = JarvisBlue,
-                    modifier = Modifier.widthIn(max = 300.dp)
+                    modifier = Modifier.widthIn(max = 295.dp)
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
-                        Text(
-                            text = if (isEn) "You • ${item.timestamp}" else "आप • ${item.timestamp}",
-                            color = Color.White.copy(alpha = 0.78f),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = item.text,
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            lineHeight = 19.sp
-                        )
-                    }
+                    Text(
+                        text = item.text,
+                        color = Color.White,
+                        fontSize = 14.5.sp,
+                        lineHeight = 20.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
                 }
             }
         }
@@ -702,26 +559,17 @@ private fun GeminiStyleChatRow(item: AgentFeedItem, isEn: Boolean) {
                 horizontalArrangement = Arrangement.Start
             ) {
                 Surface(
-                    shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 4.dp),
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 6.dp),
                     color = ObsidianCard,
-                    border = BorderStroke(1.dp, JarvisEmerald.copy(alpha = 0.45f)),
-                    modifier = Modifier.widthIn(max = 310.dp)
+                    modifier = Modifier.widthIn(max = 315.dp)
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
-                        Text(
-                            text = "GK • ${item.timestamp}",
-                            color = JarvisEmerald,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = item.text,
-                            color = TextPrimary,
-                            fontSize = 14.sp,
-                            lineHeight = 19.sp
-                        )
-                    }
+                    Text(
+                        text = item.text,
+                        color = TextPrimary,
+                        fontSize = 14.5.sp,
+                        lineHeight = 21.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
                 }
             }
         }
@@ -732,28 +580,16 @@ private fun GeminiStyleChatRow(item: AgentFeedItem, isEn: Boolean) {
             ) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = ObsidianCardAlt,
-                    border = BorderStroke(1.dp, JarvisCyan.copy(alpha = 0.35f)),
-                    modifier = Modifier.widthIn(max = 320.dp)
+                    color = ObsidianSurface,
+                    modifier = Modifier.widthIn(max = 315.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = item.text,
-                            color = JarvisCyan,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = item.timestamp,
-                            color = TextMuted,
-                            fontSize = 9.5.sp
-                        )
-                    }
+                    Text(
+                        text = item.text,
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                    )
                 }
             }
         }
@@ -765,10 +601,10 @@ private fun GeminiStyleChatRow(item: AgentFeedItem, isEn: Boolean) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = BrandRedSoft,
-                    border = BorderStroke(1.dp, BrandRed.copy(alpha = 0.55f))
+                    border = BorderStroke(1.dp, BrandRed.copy(alpha = 0.45f))
                 ) {
                     Text(
-                        text = "${item.text} (${item.timestamp})",
+                        text = item.text,
                         color = TextPrimary,
                         fontSize = 11.5.sp,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
