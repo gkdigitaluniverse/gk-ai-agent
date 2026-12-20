@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import com.gkhackter.aiagent.GkAiAgentApp
 import com.gkhackter.aiagent.agent.AgentOrchestrator
 import com.gkhackter.aiagent.agent.AgentRuntimeState
+import com.gkhackter.aiagent.agent.TranscriptStreamBuffer
 import com.gkhackter.aiagent.agent.FeedItemType
 import com.gkhackter.aiagent.agent.JarvisVisualState
 import com.gkhackter.aiagent.agent.LiveConnectionState
@@ -608,8 +609,37 @@ class AgentForegroundService : Service() {
                 activeAudioEngine?.playPcm24k(pcmBytes)
             }
 
+            private val transcriptBuffer = TranscriptStreamBuffer()
+
+            private fun flushUserTurnToDb() {
+                val completeUser = transcriptBuffer.flushUserTurn() ?: return
+                checkAndApplySensitiveOverride(completeUser)
+                activeLifecycleManager?.recordUserGoal(completeUser)
+                serviceScope.launch {
+                    if (!isUnattendedSchedule) {
+                        val cid = app.memoryLogger.ensureActiveChatSession(completeUser)
+                        activeChatId = cid
+                        activeLifecycleManager?.updateActiveChatId(cid)
+                        app.memoryLogger.recordChatMessage(cid, FeedItemType.USER_VOICE, completeUser)
+                    }
+                    app.memoryLogger.appendTurnAndCompact(queueId, "USER", completeUser, activeChatId)
+                }
+            }
+
+            private fun flushAssistantTurnToDb() {
+                val completeAi = transcriptBuffer.flushAssistantTurn() ?: return
+                serviceScope.launch {
+                    if (!isUnattendedSchedule && activeChatId > 0L) {
+                        app.memoryLogger.recordChatMessage(activeChatId, FeedItemType.AI_REPLY, completeAi)
+                    }
+                    app.memoryLogger.appendTurnAndCompact(queueId, "GK", completeAi, activeChatId)
+                }
+            }
+
             override fun onTurnComplete() {
                 lastActivityMs = System.currentTimeMillis()
+                flushUserTurnToDb()
+                flushAssistantTurnToDb()
                 if (!isPausedForHumanFlag && AgentRuntimeState.isSessionActive.value) {
                     AgentRuntimeState.setState(
                         LiveConnectionState.CONNECTED_LISTENING,
@@ -638,33 +668,31 @@ class AgentForegroundService : Service() {
 
             override fun onUserTranscript(text: String) {
                 lastActivityMs = System.currentTimeMillis()
-                AgentRuntimeState.addFeedItem(FeedItemType.USER_VOICE, text)
-                checkAndApplySensitiveOverride(text)
-                activeLifecycleManager?.recordUserGoal(text)
-                serviceScope.launch {
-                    if (!isUnattendedSchedule) {
-                        val cid = app.memoryLogger.ensureActiveChatSession(text)
-                        activeChatId = cid
-                        activeLifecycleManager?.updateActiveChatId(cid)
-                        app.memoryLogger.recordChatMessage(cid, FeedItemType.USER_VOICE, text)
-                    }
-                    app.memoryLogger.appendTurnAndCompact(queueId, "USER", text, activeChatId)
+                if (transcriptBuffer.hasPendingAssistant()) {
+                    flushAssistantTurnToDb()
+                }
+                val (itemId, merged) = transcriptBuffer.appendUserChunk(text)
+                if (merged.isNotBlank()) {
+                    AgentRuntimeState.upsertStreamingFeedItem(FeedItemType.USER_VOICE, merged, itemId)
+                    checkAndApplySensitiveOverride(merged)
                 }
             }
 
             override fun onAssistantTranscript(text: String) {
                 lastActivityMs = System.currentTimeMillis()
-                AgentRuntimeState.addFeedItem(FeedItemType.AI_REPLY, text)
-                serviceScope.launch {
-                    if (!isUnattendedSchedule && activeChatId > 0L) {
-                        app.memoryLogger.recordChatMessage(activeChatId, FeedItemType.AI_REPLY, text)
-                    }
-                    app.memoryLogger.appendTurnAndCompact(queueId, "GK", text, activeChatId)
+                if (transcriptBuffer.hasPendingUser()) {
+                    flushUserTurnToDb()
+                }
+                val (itemId, merged) = transcriptBuffer.appendAssistantChunk(text)
+                if (merged.isNotBlank()) {
+                    AgentRuntimeState.upsertStreamingFeedItem(FeedItemType.AI_REPLY, merged, itemId)
                 }
             }
 
             override fun onToolCall(call: LiveToolCall) {
                 lastActivityMs = System.currentTimeMillis()
+                flushUserTurnToDb()
+                flushAssistantTurnToDb()
                 lastToolCallMs = lastActivityMs
                 autoContinueNudges = 0
                 autoContinueJob?.cancel()
@@ -681,6 +709,7 @@ class AgentForegroundService : Service() {
             }
 
             override fun onInterrupted() {
+                flushAssistantTurnToDb()
                 activeAudioEngine?.flushOutputOnBargeIn()
                 AgentRuntimeState.setState(LiveConnectionState.CONNECTED_LISTENING, "GK • सुन रहा हूँ")
             }
@@ -708,6 +737,8 @@ class AgentForegroundService : Service() {
             }
 
             override fun onClosed(code: Int, reason: String) {
+                flushUserTurnToDb()
+                flushAssistantTurnToDb()
                 if (!completionSignal.isCompleted && code != 1000 && AgentRuntimeState.isSessionActive.value) {
                     activeLifecycleManager?.onConnectionError(code, code == 1011, systemPrompt)
                 }

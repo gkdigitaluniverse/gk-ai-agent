@@ -449,9 +449,9 @@ class MemoryLogger(
         if (isFreshNewChat && !isReconnect && queueId == 0L) {
             if (facts.isEmpty()) return ""
             return buildString {
-                appendLine("=== यूज़र प्रोफ़ाइल मेमोरी (नई चैट) ===")
+                appendLine("=== लेयर 1: कोर यूज़र प्रोफ़ाइल मेमोरी (नई चैट) ===")
                 appendLine(facts.joinToString("\n") { "- ${it.factKey}: ${it.factValue}" }.take(900))
-                appendLine("यह एक बिल्कुल नई चैट है। किसी पुराने अधूरे काम पर मत जाओ—सिर्फ़ यूज़र के नए निर्देश पर काम करो।")
+                appendLine("यह एक बिल्कुल नई चैट है। लेयर 2 (पिछली चैट) खाली है—किसी पुराने अधूरे काम पर मत जाओ, सिर्फ़ यूज़र के नए निर्देश पर काम करो।")
             }.take(MAX_BOOTSTRAP_CHARS)
         }
 
@@ -483,11 +483,11 @@ class MemoryLogger(
                 else "=== चैट और प्रोफ़ाइल मेमोरी (${chatSession?.title ?: "सक्रिय चैट"}) ==="
             )
             if (facts.isNotEmpty()) {
-                appendLine("[यूज़र प्रोफ़ाइल मेमोरी]")
+                appendLine("[लेयर 1: कोर यूज़र प्रोफ़ाइल मेमोरी]")
                 appendLine(facts.joinToString("\n") { "- ${it.factKey}: ${it.factValue}" }.take(600))
             }
             if (hasChatMemory) {
-                appendLine("[इस चैट की संक्षिप्त मेमोरी]")
+                appendLine("[लेयर 2: सिर्फ़ इसी चैट की वर्किंग मेमोरी]")
                 appendLine(chatSession!!.compressedMemory.takeLast(900))
             }
             if (mission != null || (isReconnect && activeGoal.isNotBlank())) {

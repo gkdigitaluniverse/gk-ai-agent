@@ -239,6 +239,23 @@ object AgentRuntimeState {
         }
     }
 
+    fun upsertStreamingFeedItem(type: FeedItemType, fullText: String, itemId: Long) {
+        val clean = fullText.trim()
+        if (clean.isEmpty()) return
+        val current = _feed.value
+        val existingIndex = current.indexOfLast { it.id == itemId }
+        if (existingIndex >= 0) {
+            val mutable = current.toMutableList()
+            mutable[existingIndex] = mutable[existingIndex].copy(text = clean)
+            _feed.value = mutable
+        } else {
+            _feed.value = (current + AgentFeedItem(id = itemId, type = type, text = clean)).takeLast(80)
+        }
+        if (type == FeedItemType.AI_REPLY) {
+            updateLiveCaption(clean, append = false)
+        }
+    }
+
     fun clearFeed() {
         _feed.value = emptyList()
         _liveCaption.value = ""
