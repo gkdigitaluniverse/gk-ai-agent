@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.GkAiAgent" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:statusBarColor">#F8FAFC</item>
-        <item name="android:navigationBarColor">#FFFFFF</item>
+    <style name="Theme.GkAiAgent" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#070B14</item>
+        <item name="android:navigationBarColor">#0F172A</item>
+        <item name="android:windowBackground">#070B14</item>
     </style>
 
     <style name="Theme.GkAiAgent.Transparent" parent="android:Theme.Material.NoActionBar">

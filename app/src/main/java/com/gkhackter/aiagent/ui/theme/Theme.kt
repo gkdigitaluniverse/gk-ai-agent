@@ -2,52 +2,97 @@ package com.gkhackter.aiagent.ui.theme
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-val BrandBlue = Color(0xFF2563EB)
-val BrandBlueSoft = Color(0xFFDBEAFE)
-val BrandGreen = Color(0xFF16A34A)
-val BrandGreenSoft = Color(0xFFDCFCE7)
-val BrandYellow = Color(0xFFEAB308)
-val BrandYellowSoft = Color(0xFFFEF9C3)
-val BrandRed = Color(0xFFDC2626)
-val BrandRedSoft = Color(0xFFFEE2E2)
-val SurfaceLight = Color(0xFFF8FAFC)
-val TextPrimary = Color(0xFF0F172A)
-val TextMuted = Color(0xFF64748B)
+val ObsidianBg = Color(0xFF070B14)
+val ObsidianSurface = Color(0xFF0F172A)
+val ObsidianCard = Color(0xFF151E32)
+val ObsidianCardAlt = Color(0xFF1B2740)
+val ObsidianBorder = Color(0xFF26334D)
 
-private val GkLightColorScheme = lightColorScheme(
-    primary = BrandBlue,
+val ElectricIndigo = Color(0xFF6366F1)
+val ElectricIndigoSoft = Color(0xFF312E81)
+val NeonCyan = Color(0xFF22D3EE)
+val BrandBlue = ElectricIndigo
+val BrandGreen = Color(0xFF10B981)
+val BrandGreenSoft = Color(0xFF064E3B)
+val BrandAmber = Color(0xFFF59E0B)
+val BrandAmberSoft = Color(0xFF451A03)
+val BrandRed = Color(0xFFEF4444)
+val BrandRedSoft = Color(0xFF450A0A)
+
+val TextPrimary = Color(0xFFF8FAFC)
+val TextSecondary = Color(0xFFCBD5E1)
+val TextMuted = Color(0xFF94A3B8)
+val SurfaceLight = ObsidianBg
+
+private val ObsidianColorScheme = darkColorScheme(
+    primary = ElectricIndigo,
     onPrimary = Color.White,
-    primaryContainer = BrandBlueSoft,
-    onPrimaryContainer = Color(0xFF1E3A8A),
+    primaryContainer = ElectricIndigoSoft,
+    onPrimaryContainer = Color(0xFFE0E7FF),
     secondary = BrandGreen,
-    onSecondary = Color.White,
-    background = SurfaceLight,
-    onBackground = TextPrimary,
-    surface = Color.White,
-    onSurface = TextPrimary,
+    onSecondary = Color(0xFF022C22),
+    secondaryContainer = BrandGreenSoft,
+    onSecondaryContainer = Color(0xFFA7F3D0),
+    tertiary = NeonCyan,
+    onTertiary = Color(0xFF083344),
     error = BrandRed,
-    onError = Color.White
+    onError = Color.White,
+    errorContainer = BrandRedSoft,
+    onErrorContainer = Color(0xFFFECACA),
+    background = ObsidianBg,
+    onBackground = TextPrimary,
+    surface = ObsidianSurface,
+    onSurface = TextPrimary,
+    surfaceVariant = ObsidianCard,
+    onSurfaceVariant = TextMuted,
+    outline = ObsidianBorder
 )
 
-private val GkTypography = Typography(
-    titleLarge = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary),
-    titleMedium = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextPrimary),
-    bodyLarge = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium, color = TextPrimary),
-    bodyMedium = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Normal, color = TextMuted)
+private val AppTypography = Typography(
+    headlineMedium = TextStyle(
+        fontWeight = FontWeight.ExtraBold,
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
+        color = TextPrimary
+    ),
+    titleLarge = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+        color = TextPrimary
+    ),
+    titleMedium = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        color = TextPrimary
+    ),
+    bodyLarge = TextStyle(
+        fontWeight = FontWeight.Normal,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+        color = TextPrimary
+    ),
+    bodyMedium = TextStyle(
+        fontWeight = FontWeight.Normal,
+        fontSize = 13.sp,
+        lineHeight = 19.sp,
+        color = TextSecondary
+    )
 )
 
 @Composable
 fun GkAiAgentTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = GkLightColorScheme,
-        typography = GkTypography,
+        colorScheme = ObsidianColorScheme,
+        typography = AppTypography,
         content = content
     )
 }

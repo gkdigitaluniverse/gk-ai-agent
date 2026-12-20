@@ -11,15 +11,17 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gkhackter.aiagent.GkAiAgentApp
+import com.gkhackter.aiagent.agent.AgentFeedItem
+import com.gkhackter.aiagent.agent.AgentRuntimeState
+import com.gkhackter.aiagent.agent.FeedItemType
+import com.gkhackter.aiagent.agent.LiveConnectionState
 import com.gkhackter.aiagent.agent.RecurrenceCalculator
 import com.gkhackter.aiagent.api.GeminiPlannerClient
 import com.gkhackter.aiagent.api.ModelFailoverManager
 import com.gkhackter.aiagent.api.SupabaseRealtimeBridge
-import com.gkhackter.aiagent.data.AgentModeType
 import com.gkhackter.aiagent.data.RecurrenceType
 import com.gkhackter.aiagent.data.ScheduleEntity
 import com.gkhackter.aiagent.data.TaskQueueEntity
-import com.gkhackter.aiagent.data.TaskQueueStatus
 import com.gkhackter.aiagent.service.AgentAccessibilityService
 import com.gkhackter.aiagent.service.AgentForegroundService
 import com.gkhackter.aiagent.service.ScheduleAlarmManager
@@ -34,12 +36,29 @@ data class PermissionStatusSnapshot(
     val accessibilityEnabled: Boolean = false,
     val overlayEnabled: Boolean = false,
     val micEnabled: Boolean = false,
+    val notificationsEnabled: Boolean = false,
     val exactAlarmEnabled: Boolean = false,
     val batteryUnrestricted: Boolean = false,
     val fullScreenIntentEnabled: Boolean = false
 ) {
+    val readyCount: Int
+        get() = listOf(
+            accessibilityEnabled,
+            overlayEnabled,
+            micEnabled,
+            notificationsEnabled,
+            exactAlarmEnabled,
+            batteryUnrestricted,
+            fullScreenIntentEnabled
+        ).count { it }
+
+    val totalCount: Int = 7
+
     val allReady: Boolean
-        get() = accessibilityEnabled && overlayEnabled && micEnabled && exactAlarmEnabled && batteryUnrestricted
+        get() = readyCount == totalCount
+
+    val coreLiveReady: Boolean
+        get() = accessibilityEnabled && overlayEnabled && micEnabled
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -51,6 +70,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val plannerClient = GeminiPlannerClient(failover)
     private val supabaseBridge = SupabaseRealtimeBridge(prefs)
 
+    // Live reactive agent runtime state
+    val connectionState: StateFlow<LiveConnectionState> = AgentRuntimeState.connectionState
+    val statusBanner: StateFlow<String> = AgentRuntimeState.statusBanner
+    val activeModel: StateFlow<String> = AgentRuntimeState.activeModel
+    val lastError: StateFlow<String?> = AgentRuntimeState.lastError
+    val isMicMuted: StateFlow<Boolean> = AgentRuntimeState.isMicMuted
+    val isSessionActive: StateFlow<Boolean> = AgentRuntimeState.isSessionActive
+    val liveFeed: StateFlow<List<AgentFeedItem>> = AgentRuntimeState.feed
+
     val schedules: StateFlow<List<ScheduleEntity>> = dao.observeSchedules()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -58,6 +86,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val memoryText: StateFlow<String> = app.memoryLogger.memoryText
+
+    private val _onboardingDone = MutableStateFlow(prefs.onboardingCompleted)
+    val onboardingDone: StateFlow<Boolean> = _onboardingDone.asStateFlow()
 
     private val _mode1Enabled = MutableStateFlow(prefs.mode1Enabled)
     val mode1Enabled: StateFlow<Boolean> = _mode1Enabled.asStateFlow()
@@ -67,9 +98,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _blackOverlayEnabled = MutableStateFlow(prefs.blackOverlayEnabled)
     val blackOverlayEnabled: StateFlow<Boolean> = _blackOverlayEnabled.asStateFlow()
-
-    private val _isListening = MutableStateFlow(false)
-    val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
 
     private val _userDisplayName = MutableStateFlow(prefs.userDisplayName)
     val userDisplayName: StateFlow<String> = _userDisplayName.asStateFlow()
@@ -116,6 +144,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             true
         }
 
+        val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                ctx,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+
         val snap = PermissionStatusSnapshot(
             accessibilityEnabled = AgentAccessibilityService.instance != null,
             overlayEnabled = Settings.canDrawOverlays(ctx),
@@ -123,23 +160,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ctx,
                 android.Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED,
+            notificationsEnabled = notifGranted,
             exactAlarmEnabled = ScheduleAlarmManager.canScheduleExactAlarms(ctx),
             batteryUnrestricted = pm.isIgnoringBatteryOptimizations(ctx.packageName),
             fullScreenIntentEnabled = fsiGranted
         )
         _permissions.value = snap
         _autoPermissionClicks.value = prefs.autoPermissionClickCount
-        if (snap.allReady) {
+        if (snap.coreLiveReady) {
             prefs.setupCompleted = true
         }
     }
 
-    fun toggleVoiceListening() {
-        val next = !_isListening.value
-        _isListening.value = next
-        if (next) {
-            enqueueInstantTask("वॉइस कमांड सत्र", "बोलकर दिए गए निर्देश को लाइव सुनें और पूरा करें")
+    fun completeOnboarding() {
+        prefs.onboardingCompleted = true
+        _onboardingDone.value = true
+    }
+
+    fun startOrStopManualLive() {
+        if (isSessionActive.value) {
+            emergencyStopAll()
+            return
         }
+        if (prefs.geminiApiKey.isBlank()) {
+            val err = "कृपया पहले सेटिंग्स टैब में Gemini API Key सेव करें।"
+            AgentRuntimeState.setState(LiveConnectionState.ERROR, err, error = err)
+            AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "⚠️ $err")
+            return
+        }
+        runCatching {
+            AgentForegroundService.startManualLive(getApplication())
+        }.onFailure { e ->
+            val err = "सर्विस शुरू नहीं हो सकी: ${e.message ?: "त्रुटि"}"
+            AgentRuntimeState.setState(LiveConnectionState.ERROR, err, error = err)
+            AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "⚠️ $err")
+        }
+    }
+
+    fun sendTextCommand(command: String) {
+        val clean = command.trim()
+        if (clean.isEmpty()) return
+        if (prefs.geminiApiKey.isBlank()) {
+            val err = "कृपया पहले सेटिंग्स टैब में Gemini API Key सेव करें।"
+            AgentRuntimeState.setState(LiveConnectionState.ERROR, err, error = err)
+            AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "⚠️ $err")
+            return
+        }
+        runCatching {
+            AgentForegroundService.sendTextCommand(getApplication(), clean)
+        }.onFailure { e ->
+            val err = "कमांड भेजा नहीं जा सका: ${e.message ?: "त्रुटि"}"
+            AgentRuntimeState.setState(LiveConnectionState.ERROR, err, error = err)
+            AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "⚠️ $err")
+        }
+    }
+
+    fun toggleMicMute() {
+        runCatching { AgentForegroundService.toggleMute(getApplication()) }
+    }
+
+    fun clearLiveFeed() {
+        AgentRuntimeState.clearFeed()
     }
 
     fun setMode1(enabled: Boolean) {
@@ -157,26 +238,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _blackOverlayEnabled.value = enabled
     }
 
-    fun enqueueInstantTask(title: String, prompt: String) {
-        viewModelScope.launch {
-            dao.enqueueTask(
-                TaskQueueEntity(
-                    title = title,
-                    promptText = prompt,
-                    modeType = AgentModeType.MODE_1_AI_CONTROL.name,
-                    status = TaskQueueStatus.QUEUED.name
-                )
-            )
-            runCatching {
-                AgentForegroundService.enqueueTask(getApplication(), title, prompt)
-            }
-        }
-    }
-
     fun emergencyStopAll() {
-        _isListening.value = false
         runCatching { AgentForegroundService.stopAll(getApplication()) }
-        AgentAccessibilityService.instance?.hideBlackOverlay()
+        AgentAccessibilityService.instance?.hideAllOverlays()
+        AgentRuntimeState.setState(LiveConnectionState.DISCONNECTED, "तैयार है • बोलें या लिखकर काम दें")
     }
 
     fun addSchedule(
@@ -232,6 +297,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ScheduleAlarmManager.cancelAlarm(getApplication(), schedule.scheduleId)
             dao.deleteSchedule(schedule)
         }
+    }
+
+    fun saveApiKeyQuick(apiKey: String) {
+        prefs.geminiApiKey = apiKey
+        _geminiApiKey.value = prefs.geminiApiKey
+        _apiTestMessage.value = "API Key सुरक्षित सेव हो गई ✓"
     }
 
     fun saveSettings(

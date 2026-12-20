@@ -22,8 +22,8 @@ android {
         applicationId = "com.gkhackter.aiagent"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "2.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
@@ -39,11 +39,11 @@ android {
             if (ksFile.exists()) {
                 storeFile = ksFile
                 storePassword = System.getenv("KEYSTORE_PASSWORD")
-                    ?: keystoreProps.getProperty("storePassword", "gkhackter2026")
+                    ?: keystoreProps.getProperty("storePassword", "")
                 keyAlias = System.getenv("KEY_ALIAS")
                     ?: keystoreProps.getProperty("keyAlias", "gkagent")
                 keyPassword = System.getenv("KEY_PASSWORD")
-                    ?: keystoreProps.getProperty("keyPassword", "gkhackter2026")
+                    ?: keystoreProps.getProperty("keyPassword", "")
             }
         }
     }

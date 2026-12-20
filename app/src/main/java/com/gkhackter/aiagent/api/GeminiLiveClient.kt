@@ -6,6 +6,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
@@ -20,7 +21,8 @@ data class LiveToolCall(
 interface GeminiLiveListener {
     fun onSetupComplete()
     fun onAudioOutputPcm24k(pcmBytes: ByteArray)
-    fun onTextOutput(text: String)
+    fun onUserTranscript(text: String)
+    fun onAssistantTranscript(text: String)
     fun onToolCall(call: LiveToolCall)
     fun onInterrupted()
     fun onGoAway(timeLeft: String)
@@ -32,9 +34,11 @@ interface GeminiLiveListener {
 
 /**
  * Official Gemini Live API BidiGenerateContent WebSocket client.
+ * - Handles BOTH text AND binary UTF-8 WebSocket frames (Google Live API sends JSON over binary frames).
+ * - Enables inputAudioTranscription + outputAudioTranscription so user sees real-time Hindi responses.
  * - Keeps contextWindowCompression OFF (prevents known 1011 audio+video disconnect bug).
- * - Configures automaticActivityDetection (prefix_padding_ms=300, silence_duration_ms=500) for Barge-In.
- * - Uses realtimeInput.text for gemini-3.1-flash-live-preview compatibility.
+ * - Declares full Android control tool suite (open_app, tap, swipe, type_text, press_back, press_home,
+ *   read_screen, update_memory, pause_for_human, task_complete).
  */
 class GeminiLiveClient(
     private val listener: GeminiLiveListener
@@ -47,8 +51,6 @@ class GeminiLiveClient(
     @Volatile
     private var webSocket: WebSocket? = null
     private val setupDone = AtomicBoolean(false)
-    @Volatile
-    private var activeModelId: String = ""
 
     fun connect(
         apiKey: String,
@@ -57,11 +59,10 @@ class GeminiLiveClient(
         resumptionHandle: String? = null
     ) {
         closeCleanly()
-        activeModelId = modelId
         setupDone.set(false)
 
         val wsUrl =
-            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
+            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${apiKey.trim()}"
         val request = Request.Builder().url(wsUrl).build()
 
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
@@ -74,9 +75,14 @@ class GeminiLiveClient(
                 handleServerMessage(text)
             }
 
+            // CRITICAL: Gemini Live WebSocket sends JSON payloads as Binary UTF-8 frames!
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                handleServerMessage(bytes.utf8())
+            }
+
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                if (code == 1011 || code == 1008) {
-                    listener.onError(code, reason, code == 1011)
+                if (code != 1000) {
+                    listener.onError(code, reason.ifBlank { "कनेक्शन बंद ($code)" }, code == 1011)
                 }
                 webSocket.close(1000, null)
             }
@@ -89,8 +95,12 @@ class GeminiLiveClient(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 setupDone.set(false)
                 val code = response?.code ?: 1011
-                val is1011 = code == 1011 || (t.message?.contains("1011") == true)
-                listener.onError(code, t.message ?: "WebSocket failure", is1011)
+                val msg = buildString {
+                    append(t.message ?: "WebSocket कनेक्शन विफल")
+                    if (response != null) append(" (HTTP ${response.code})")
+                }
+                val is1011 = code == 1011 || msg.contains("1011")
+                listener.onError(code, msg, is1011)
             }
         })
     }
@@ -128,8 +138,7 @@ class GeminiLiveClient(
     }
 
     fun sendTextInstruction(text: String) {
-        if (!isReady()) return
-        // Always use realtimeInput.text so gemini-3.1-flash-live-preview and 2.5-native-audio both accept it
+        if (!isReady() || text.isBlank()) return
         val msg = JSONObject().put(
             "realtimeInput",
             JSONObject().put("text", text)
@@ -175,6 +184,8 @@ class GeminiLiveClient(
                 "generationConfig",
                 JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
             )
+            .put("inputAudioTranscription", JSONObject())
+            .put("outputAudioTranscription", JSONObject())
             .put(
                 "systemInstruction",
                 JSONObject().put(
@@ -197,7 +208,7 @@ class GeminiLiveClient(
         if (!resumptionHandle.isNullOrBlank()) {
             setup.put("sessionResumption", JSONObject().put("handle", resumptionHandle))
         }
-        // NOTE: contextWindowCompression is intentionally omitted (OFF) to avoid known 1011 bug.
+        // contextWindowCompression intentionally omitted (OFF) to avoid known 1011 bug
         return JSONObject().put("setup", setup)
     }
 
@@ -220,11 +231,20 @@ class GeminiLiveClient(
         return JSONArray()
             .put(
                 decl(
+                    "open_app",
+                    "Launch an installed Android app by display name (e.g. Instagram, YouTube, Chrome, WhatsApp, Gemini) or package name",
+                    JSONObject().put("app_name", JSONObject().put("type", "STRING")),
+                    listOf("app_name")
+                )
+            )
+            .put(
+                decl(
                     "tap",
-                    "Tap screen coordinates (normalized 0..1000)",
+                    "Tap screen coordinates normalized 0..1000 with a short Hindi milestone label",
                     JSONObject()
                         .put("x", JSONObject().put("type", "INTEGER"))
-                        .put("y", JSONObject().put("type", "INTEGER")),
+                        .put("y", JSONObject().put("type", "INTEGER"))
+                        .put("label", JSONObject().put("type", "STRING")),
                     listOf("x", "y")
                 )
             )
@@ -236,7 +256,8 @@ class GeminiLiveClient(
                         .put("x1", JSONObject().put("type", "INTEGER"))
                         .put("y1", JSONObject().put("type", "INTEGER"))
                         .put("x2", JSONObject().put("type", "INTEGER"))
-                        .put("y2", JSONObject().put("type", "INTEGER")),
+                        .put("y2", JSONObject().put("type", "INTEGER"))
+                        .put("label", JSONObject().put("type", "STRING")),
                     listOf("x1", "y1", "x2", "y2")
                 )
             )
@@ -250,8 +271,32 @@ class GeminiLiveClient(
             )
             .put(
                 decl(
+                    "press_back",
+                    "Press Android Back button",
+                    JSONObject(),
+                    emptyList()
+                )
+            )
+            .put(
+                decl(
+                    "press_home",
+                    "Go to Android Home screen",
+                    JSONObject(),
+                    emptyList()
+                )
+            )
+            .put(
+                decl(
+                    "read_screen",
+                    "Read visible text from current Android screen AccessibilityNodeInfo tree",
+                    JSONObject(),
+                    emptyList()
+                )
+            )
+            .put(
+                decl(
                     "update_memory",
-                    "Save milestone to local Room DB and memory.txt for Zero-Amnesia session reset",
+                    "Save milestone to local Room DB and memory.txt",
                     JSONObject()
                         .put("step_summary", JSONObject().put("type", "STRING"))
                         .put("next_action", JSONObject().put("type", "STRING"))
@@ -265,6 +310,14 @@ class GeminiLiveClient(
                     "Safely pause and alert user by custom name when Captcha, OTP, or sensitive prompt appears",
                     JSONObject().put("reason", JSONObject().put("type", "STRING")),
                     listOf("reason")
+                )
+            )
+            .put(
+                decl(
+                    "task_complete",
+                    "Mark the current scheduled task as finished with a concise Hindi summary",
+                    JSONObject().put("summary", JSONObject().put("type", "STRING")),
+                    listOf("summary")
                 )
             )
     }
@@ -287,9 +340,7 @@ class GeminiLiveClient(
 
         json.optJSONObject("sessionResumptionUpdate")?.let { upd ->
             val handle = upd.optString("newHandle", "")
-            if (handle.isNotBlank()) {
-                listener.onSessionResumptionUpdate(handle)
-            }
+            if (handle.isNotBlank()) listener.onSessionResumptionUpdate(handle)
         }
 
         json.optJSONObject("usageMetadata")?.let { usage ->
@@ -301,18 +352,23 @@ class GeminiLiveClient(
             if (sc.optBoolean("interrupted", false)) {
                 listener.onInterrupted()
             }
+            sc.optJSONObject("inputTranscription")?.optString("text", "")?.takeIf { it.isNotBlank() }?.let {
+                listener.onUserTranscript(it)
+            }
+            sc.optJSONObject("outputTranscription")?.optString("text", "")?.takeIf { it.isNotBlank() }?.let {
+                listener.onAssistantTranscript(it)
+            }
             val parts = sc.optJSONObject("modelTurn")?.optJSONArray("parts")
             if (parts != null) {
                 for (i in 0 until parts.length()) {
                     val part = parts.optJSONObject(i) ?: continue
                     val txt = part.optString("text", "")
-                    if (txt.isNotBlank()) listener.onTextOutput(txt)
+                    if (txt.isNotBlank()) listener.onAssistantTranscript(txt)
                     val inlineData = part.optJSONObject("inlineData")
                     if (inlineData != null && inlineData.optString("mimeType").startsWith("audio/pcm")) {
                         val b64 = inlineData.optString("data", "")
                         if (b64.isNotBlank()) {
-                            val bytes = Base64.decode(b64, Base64.DEFAULT)
-                            listener.onAudioOutputPcm24k(bytes)
+                            listener.onAudioOutputPcm24k(Base64.decode(b64, Base64.DEFAULT))
                         }
                     }
                 }

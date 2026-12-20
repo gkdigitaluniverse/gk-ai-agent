@@ -2,14 +2,16 @@ package com.gkhackter.aiagent.controller
 
 import android.content.Context
 import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,8 +25,8 @@ enum class KillSwitchColorState {
 
 /**
  * Controls:
- * 1. Pure black (#000000) 0% brightness full-screen AMOLED-safe overlay with momentary hide for takeScreenshot().
- * 2. Always-visible 3-color Floating Kill-Switch (Green=Active, Yellow=Captcha/OTP Pause, Red=1-Tap Emergency Stop).
+ * 1. Pure black (#000000) 0% brightness full-screen AMOLED-safe overlay (ONLY for unattended schedules).
+ * 2. Sleek Floating Live Status Pill over other apps showing current milestone text + 1-tap Red Stop button.
  */
 class OverlayController(
     private val context: Context,
@@ -32,7 +34,9 @@ class OverlayController(
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var blackOverlayView: View? = null
-    private var killSwitchView: TextView? = null
+    private var pillContainer: LinearLayout? = null
+    private var pillDotView: TextView? = null
+    private var pillLabelView: TextView? = null
 
     private val _blackOverlayVisible = MutableStateFlow(false)
     val blackOverlayVisible: StateFlow<Boolean> = _blackOverlayVisible.asStateFlow()
@@ -68,7 +72,7 @@ class OverlayController(
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.OPAQUE
         ).apply {
-            screenBrightness = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) 0.01f else 0.01f
+            screenBrightness = 0.01f
         }
         try {
             windowManager.addView(view, params)
@@ -78,9 +82,10 @@ class OverlayController(
         }
     }
 
-    /** Momentarily hides black overlay around AccessibilityService.takeScreenshot(). */
     fun setBlackOverlayMomentarilyHidden(hidden: Boolean) {
-        blackOverlayView?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+        Handler(Looper.getMainLooper()).post {
+            blackOverlayView?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+        }
     }
 
     fun hideBlackOverlay() {
@@ -94,78 +99,111 @@ class OverlayController(
         _blackOverlayVisible.value = false
     }
 
-    fun showKillSwitch(state: KillSwitchColorState, useAccessibilityOverlay: Boolean = false) {
+    fun showKillSwitch(
+        state: KillSwitchColorState,
+        statusLabel: String = "GK एजेंट सक्रिय",
+        useAccessibilityOverlay: Boolean = false
+    ) {
         _killSwitchState.value = state
-        if (killSwitchView != null) {
-            applyKillSwitchStyle(killSwitchView!!, state)
+        if (pillContainer != null) {
+            updatePillUi(state, statusLabel)
             return
         }
         if (!useAccessibilityOverlay && !canDrawOverlays()) return
 
-        val btn = TextView(context).apply {
-            gravity = Gravity.CENTER
-            textSize = 18f
+        val d = context.resources.displayMetrics.density
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((12 * d).toInt(), (8 * d).toInt(), (10 * d).toInt(), (8 * d).toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#EE0F172A"))
+                cornerRadius = 999f
+                setStroke((1.5f * d).toInt(), Color.parseColor("#334155"))
+            }
+        }
+
+        val dot = TextView(context).apply {
+            text = "●"
+            textSize = 14f
+            setPadding(0, 0, (6 * d).toInt(), 0)
+        }
+        val label = TextView(context).apply {
+            text = statusLabel.take(28)
+            textSize = 12f
             setTextColor(Color.WHITE)
+            setPadding(0, 0, (10 * d).toInt(), 0)
+        }
+        val stopBtn = TextView(context).apply {
+            text = "बंद"
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            setPadding((10 * d).toInt(), (4 * d).toInt(), (10 * d).toInt(), (4 * d).toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#DC2626"))
+                cornerRadius = 999f
+            }
             setOnClickListener {
-                updateKillSwitchState(KillSwitchColorState.RED_STOPPED)
+                updateKillSwitchState(KillSwitchColorState.RED_STOPPED, "बंद किया गया")
                 onEmergencyStopClicked()
             }
         }
-        applyKillSwitchStyle(btn, state)
 
-        val sizePx = (52 * context.resources.displayMetrics.density).toInt()
+        container.addView(dot)
+        container.addView(label)
+        container.addView(stopBtn)
+
         val type = if (useAccessibilityOverlay) {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
         } else {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         }
         val params = WindowManager.LayoutParams(
-            sizePx,
-            sizePx,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
             type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            x = 16
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = (44 * d).toInt()
         }
         try {
-            windowManager.addView(btn, params)
-            killSwitchView = btn
+            windowManager.addView(container, params)
+            pillContainer = container
+            pillDotView = dot
+            pillLabelView = label
+            updatePillUi(state, statusLabel)
         } catch (_: Throwable) {
         }
     }
 
-    fun updateKillSwitchState(state: KillSwitchColorState) {
+    fun updateKillSwitchState(state: KillSwitchColorState, statusLabel: String? = null) {
         _killSwitchState.value = state
-        killSwitchView?.let { applyKillSwitchStyle(it, state) }
+        updatePillUi(state, statusLabel)
     }
 
     fun removeKillSwitch() {
-        killSwitchView?.let {
+        pillContainer?.let {
             try {
                 windowManager.removeView(it)
             } catch (_: Throwable) {
             }
         }
-        killSwitchView = null
+        pillContainer = null
+        pillDotView = null
+        pillLabelView = null
     }
 
-    private fun applyKillSwitchStyle(view: TextView, state: KillSwitchColorState) {
-        val bgColor = when (state) {
-            KillSwitchColorState.GREEN_ACTIVE -> Color.parseColor("#16A34A")
-            KillSwitchColorState.YELLOW_PAUSED_NEEDS_HUMAN -> Color.parseColor("#EAB308")
-            KillSwitchColorState.RED_STOPPED -> Color.parseColor("#DC2626")
+    private fun updatePillUi(state: KillSwitchColorState, statusLabel: String?) {
+        val colorHex = when (state) {
+            KillSwitchColorState.GREEN_ACTIVE -> "#10B981"
+            KillSwitchColorState.YELLOW_PAUSED_NEEDS_HUMAN -> "#F59E0B"
+            KillSwitchColorState.RED_STOPPED -> "#EF4444"
         }
-        view.text = when (state) {
-            KillSwitchColorState.GREEN_ACTIVE -> "●"
-            KillSwitchColorState.YELLOW_PAUSED_NEEDS_HUMAN -> "!"
-            KillSwitchColorState.RED_STOPPED -> "■"
-        }
-        view.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(bgColor)
-            setStroke(6, Color.WHITE)
+        pillDotView?.setTextColor(Color.parseColor(colorHex))
+        if (!statusLabel.isNullOrBlank()) {
+            pillLabelView?.text = statusLabel.take(30)
         }
     }
 }

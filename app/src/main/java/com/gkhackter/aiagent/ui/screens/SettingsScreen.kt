@@ -1,5 +1,6 @@
 package com.gkhackter.aiagent.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,13 +13,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -34,13 +40,20 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gkhackter.aiagent.ui.MainViewModel
 import com.gkhackter.aiagent.ui.theme.BrandGreen
 import com.gkhackter.aiagent.ui.theme.BrandRed
 import com.gkhackter.aiagent.ui.theme.BrandRedSoft
+import com.gkhackter.aiagent.ui.theme.ElectricIndigo
+import com.gkhackter.aiagent.ui.theme.NeonCyan
+import com.gkhackter.aiagent.ui.theme.ObsidianBg
+import com.gkhackter.aiagent.ui.theme.ObsidianBorder
+import com.gkhackter.aiagent.ui.theme.ObsidianCard
 import com.gkhackter.aiagent.ui.theme.TextMuted
+import com.gkhackter.aiagent.ui.theme.TextPrimary
 
 @Composable
 fun SettingsScreen(viewModel: MainViewModel) {
@@ -57,36 +70,50 @@ fun SettingsScreen(viewModel: MainViewModel) {
 
     var nameInput by remember(savedName) { mutableStateOf(savedName) }
     var apiKeyInput by remember(savedApiKey) { mutableStateOf(savedApiKey) }
+    var showApiKey by remember { mutableStateOf(false) }
     var supaUrlInput by remember(savedSupaUrl) { mutableStateOf(savedSupaUrl) }
     var supaKeyInput by remember(savedSupaKey) { mutableStateOf(savedSupaKey) }
     var liveModelsInput by remember(savedLiveModels) { mutableStateOf(savedLiveModels) }
     var plannerModelsInput by remember(savedPlannerModels) { mutableStateOf(savedPlannerModels) }
 
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = ElectricIndigo,
+        unfocusedBorderColor = ObsidianBorder,
+        focusedTextColor = TextPrimary,
+        unfocusedTextColor = TextPrimary
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(ObsidianBg)
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Card 1: Name + Gemini API Key + Supabase Bridge
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            colors = CardDefaults.cardColors(containerColor = ObsidianCard),
+            border = BorderStroke(1.dp, ObsidianBorder)
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("सुरक्षित सेटिंग्स (EncryptedStorage)", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "सुरक्षित सेटिंग्स (EncryptedStorage)",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 17.sp
+                )
 
                 OutlinedTextField(
                     value = nameInput,
                     onValueChange = { nameInput = it },
                     label = { Text("आपका नाम (ऑडियो अलर्ट के लिए)") },
                     singleLine = true,
+                    colors = fieldColors,
                     modifier = Modifier.fillMaxWidth().testTag("input_user_name")
                 )
 
@@ -94,8 +121,18 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     value = apiKeyInput,
                     onValueChange = { apiKeyInput = it },
                     label = { Text("Google AI Studio Gemini API Key") },
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showApiKey = !showApiKey }) {
+                            Icon(
+                                imageVector = if (showApiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = null,
+                                tint = TextMuted
+                            )
+                        }
+                    },
                     singleLine = true,
+                    colors = fieldColors,
                     modifier = Modifier.fillMaxWidth().testTag("input_api_key")
                 )
 
@@ -104,6 +141,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     onValueChange = { supaUrlInput = it },
                     label = { Text("Supabase Bridge URL (वैकल्पिक)") },
                     singleLine = true,
+                    colors = fieldColors,
                     modifier = Modifier.fillMaxWidth().testTag("input_supabase_url")
                 )
 
@@ -113,13 +151,15 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     label = { Text("Supabase Anon Key (वैकल्पिक)") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
+                    colors = fieldColors,
                     modifier = Modifier.fillMaxWidth().testTag("input_supabase_key")
                 )
 
                 OutlinedTextField(
                     value = liveModelsInput,
                     onValueChange = { liveModelsInput = it },
-                    label = { Text("Live मॉडल फ़ेलओवर सूची (संपादन योग्य)") },
+                    label = { Text("Live मॉडल फ़ेलओवर सूची") },
+                    colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -127,6 +167,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     value = plannerModelsInput,
                     onValueChange = { plannerModelsInput = it },
                     label = { Text("Planner मॉडल फ़ेलओवर सूची") },
+                    colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -137,9 +178,10 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     OutlinedButton(
                         onClick = { viewModel.testGeminiApiKey(apiKeyInput) },
                         modifier = Modifier.weight(1f).testTag("btn_test_api"),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, ObsidianBorder)
                     ) {
-                        Text("API टेस्ट")
+                        Text("API टेस्ट", color = NeonCyan, fontWeight = FontWeight.Bold)
                     }
                     Button(
                         onClick = {
@@ -153,22 +195,30 @@ fun SettingsScreen(viewModel: MainViewModel) {
                             )
                         },
                         modifier = Modifier.weight(1f).testTag("btn_save_settings"),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo)
                     ) {
                         Text("सेव करें", fontWeight = FontWeight.Bold)
                     }
                 }
 
                 if (apiStatus.isNotBlank()) {
-                    Text(apiStatus, color = BrandGreen, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    val isErr = apiStatus.contains("त्रुटि") || apiStatus.contains("अमान्य") || apiStatus.contains("विफल") || apiStatus.contains("खाली")
+                    Text(
+                        apiStatus,
+                        color = if (isErr) BrandRed else BrandGreen,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
                 }
 
                 OutlinedButton(
                     onClick = { viewModel.testSupabaseBridge() },
                     modifier = Modifier.fillMaxWidth().testTag("btn_test_bridge"),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, ObsidianBorder)
                 ) {
-                    Text("Supabase टू-वे ब्रिज टेस्ट करें")
+                    Text("Supabase टू-वे ब्रिज टेस्ट करें", color = TextPrimary)
                 }
                 if (bridgeStatus.isNotBlank()) {
                     Text(bridgeStatus, color = TextMuted, fontSize = 12.sp)
@@ -176,12 +226,12 @@ fun SettingsScreen(viewModel: MainViewModel) {
             }
         }
 
-        // Card 2: Mode 2 Offline Click Counter + memory.txt Viewer/Clearer
+        // Card 2: Mode 2 Click Counter + memory.txt Viewer
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            colors = CardDefaults.cardColors(containerColor = ObsidianCard),
+            border = BorderStroke(1.dp, ObsidianBorder)
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -192,7 +242,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("मोड 2 ऑटो-परमिशन क्लिक्स", fontWeight = FontWeight.Bold)
+                    Text("मोड 2 ऑटो-परमिशन क्लिक्स", color = TextPrimary, fontWeight = FontWeight.Bold)
                     Text(
                         "$clicks बार",
                         fontWeight = FontWeight.ExtraBold,
@@ -206,7 +256,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("memory.txt लाइव व्यूअर", style = MaterialTheme.typography.titleMedium)
+                    Text("memory.txt लाइव व्यूअर", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Button(
                         onClick = { viewModel.clearMemory() },
                         modifier = Modifier.testTag("btn_clear_memory"),
@@ -228,7 +278,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF0F172A))
+                        .background(Color(0xFF04070E))
                         .padding(12.dp)
                         .testTag("memory_viewer_text")
                 )

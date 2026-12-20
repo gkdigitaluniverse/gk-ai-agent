@@ -6,8 +6,8 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
 /**
- * Stores API keys, Supabase bridge settings, custom alert name, and editable model lists
- * securely in EncryptedSharedPreferences (never hardcoded in open-source code).
+ * Stores API keys, Supabase bridge settings, custom alert name, onboarding state,
+ * and editable model lists securely in EncryptedSharedPreferences.
  */
 class SecurePreferences(context: Context) {
 
@@ -26,7 +26,6 @@ class SecurePreferences(context: Context) {
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
         } catch (_: Throwable) {
-            // Fallback for headless JVM/Robolectric test environments without AndroidKeyStore
             context.getSharedPreferences("${PREFS_FILE_NAME}_test_fallback", Context.MODE_PRIVATE)
         }
     }
@@ -60,7 +59,7 @@ class SecurePreferences(context: Context) {
         set(value) = prefs.edit().putString(KEY_PLANNER_MODELS, value.trim().ifEmpty { DEFAULT_PLANNER_MODELS }).apply()
 
     var mode1Enabled: Boolean
-        get() = prefs.getBoolean(KEY_MODE1_ENABLED, false)
+        get() = prefs.getBoolean(KEY_MODE1_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_MODE1_ENABLED, value).apply()
 
     var mode2Enabled: Boolean
@@ -74,6 +73,10 @@ class SecurePreferences(context: Context) {
     var setupCompleted: Boolean
         get() = prefs.getBoolean(KEY_SETUP_COMPLETED, false)
         set(value) = prefs.edit().putBoolean(KEY_SETUP_COMPLETED, value).apply()
+
+    var onboardingCompleted: Boolean
+        get() = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
+        set(value) = prefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED, value).apply()
 
     var autoPermissionClickCount: Int
         get() = prefs.getInt(KEY_AUTO_PERM_CLICKS, 0)
@@ -104,12 +107,13 @@ class SecurePreferences(context: Context) {
         private const val KEY_MODE2_ENABLED = "mode2_enabled"
         private const val KEY_BLACK_OVERLAY = "black_overlay_enabled"
         private const val KEY_SETUP_COMPLETED = "setup_completed"
+        private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
         private const val KEY_AUTO_PERM_CLICKS = "auto_perm_clicks"
 
         const val DEFAULT_USER_NAME = "जीके"
         const val DEFAULT_LIVE_MODELS =
-            "gemini-2.5-flash-native-audio-preview-12-2025,gemini-4-live,gemini-3.8-live,gemini-live-1"
+            "gemini-2.5-flash-native-audio-preview-12-2025,gemini-4-live,gemini-3.8-live,gemini-3.1-flash-live-preview"
         const val DEFAULT_PLANNER_MODELS =
-            "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-helium"
+            "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-2.5-flash"
     }
 }
