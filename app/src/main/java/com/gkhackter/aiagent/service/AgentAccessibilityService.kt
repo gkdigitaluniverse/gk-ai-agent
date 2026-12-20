@@ -9,6 +9,9 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.content.Context
+import android.content.ClipboardManager
+import android.content.ClipData
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -517,18 +520,29 @@ class AgentAccessibilityService : AccessibilityService() {
 
     fun typeTextIntoFocusedNode(text: String, appendIfNonEmpty: Boolean = false): Pair<Boolean, String> {
         return try {
-            markAgentActionWindow(2_000L)
+            markAgentActionWindow(2_500L)
             val root = rootInActiveWindow ?: return false to "सक्रिय स्क्रीन नहीं मिली।"
-            val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                ?: return false to "कोई टेक्स्ट बॉक्स फ़ोकस में नहीं है।"
-            if (focused.isPassword) {
+
+            // 1. Universal target resolution: focused input first, then fallback to visible editable node
+            var target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                ?: findBestEditableNode(root)
+                ?: return false to "स्क्रीन पर कोई टेक्स्ट बॉक्स नहीं मिला। पहले इनपुट बॉक्स पर टैप करें।"
+
+            if (!target.isFocused) {
+                target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                Thread.sleep(100L)
+                root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { target = it }
+            }
+
+            if (target.isPassword) {
                 return false to "सुरक्षा रोक: पासवर्ड फ़ील्ड में टाइप करना बंद है।"
             }
 
             val pkg = root.packageName?.toString()?.lowercase().orEmpty()
-            val rawExisting = focused.text?.toString().orEmpty()
+            val rawExisting = target.text?.toString().orEmpty()
             val hintText = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                focused.hintText?.toString().orEmpty()
+                target.hintText?.toString().orEmpty()
             } else ""
             val isRealExistingData = rawExisting.isNotBlank() &&
                 rawExisting.trim() != hintText.trim()
@@ -558,14 +572,92 @@ class AgentAccessibilityService : AccessibilityService() {
             } else {
                 text
             }
-            val args = Bundle().apply {
+
+            val isBrowserOrWebView = pkg.contains("chrome") || pkg.contains("webview") ||
+                pkg.contains("browser") || pkg.contains("firefox") || pkg.contains("brave") || pkg.contains("edge")
+
+            // 2. Copy to clipboard for universal React/WebView/contenteditable paste support
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("gk_agent_input", finalText))
+
+            val probeToken = finalText.trim().take(12).lowercase()
+            fun verifyInserted(node: AccessibilityNodeInfo): Boolean {
+                return try {
+                    node.refresh()
+                    val nowText = node.text?.toString().orEmpty().lowercase()
+                    probeToken.isEmpty() || nowText.contains(probeToken)
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+
+            // 3. Primary for Chrome/WebView: Clipboard + ACTION_PASTE (select all when replacing)
+            if (isBrowserOrWebView) {
+                if (isRealExistingData && !appendIfNonEmpty) {
+                    val selArgs = Bundle().apply {
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, rawExisting.length)
+                    }
+                    target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+                }
+                val pasted = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                if (pasted) {
+                    Thread.sleep(140L)
+                    if (verifyInserted(target)) {
+                        return true to "टेक्स्ट क्लिपबोर्ड पेस्ट से सफलतापूर्वक लिखा और सत्यापित किया गया।"
+                    }
+                }
+            }
+
+            // 4. Native ACTION_SET_TEXT (works best on standard Android EditText)
+            val setArgs = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText)
             }
-            val ok = focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-            if (ok) true to "टेक्स्ट सुरक्षित रूप से लिखा गया।" else false to "टेक्स्ट लिखना विफल रहा।"
+            val setOk = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setArgs)
+            if (setOk) {
+                Thread.sleep(120L)
+                if (verifyInserted(target)) {
+                    return true to "टेक्स्ट सुरक्षित रूप से लिखा और सत्यापित किया गया।"
+                }
+            }
+
+            // 5. Final universal fallback: ACTION_PASTE on any remaining node (e.g. custom Compose/React editor)
+            val fallbackPaste = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            if (fallbackPaste) {
+                Thread.sleep(140L)
+                val verified = verifyInserted(target)
+                return true to if (verified) {
+                    "टेक्स्ट पेस्ट द्वारा लिखा और सत्यापित किया गया।"
+                } else {
+                    "क्लिपबोर्ड से पेस्ट कमांड भेजी गई (कृपया स्क्रीन पर देख लें)।"
+                }
+            }
+
+            false to "टेक्स्ट बॉक्स ने इनपुट स्वीकार नहीं किया। टेक्स्ट क्लिपबोर्ड में कॉपी कर दिया गया है।"
         } catch (t: Throwable) {
             false to "टाइप त्रुटि: ${t.message}"
         }
+    }
+
+    private fun findBestEditableNode(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (root == null) return null
+        val candidates = mutableListOf<AccessibilityNodeInfo>()
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 22) return
+            val cls = node.className?.toString()?.lowercase().orEmpty()
+            val looksEditable = node.isEditable ||
+                cls.contains("edittext") ||
+                cls.contains("autocompletetextview") ||
+                cls.contains("textarea")
+            if (looksEditable && node.isVisibleToUser && node.isEnabled) {
+                candidates.add(node)
+            }
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i), depth + 1)
+            }
+        }
+        walk(root, 0)
+        return candidates.firstOrNull { it.isFocused } ?: candidates.firstOrNull()
     }
 
     fun readVisibleScreenText(): Pair<String, String> {
