@@ -255,6 +255,7 @@ class SecurePreferences(context: Context) {
         plannerModelFailoverCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
 
     companion object {
+        private const val KEY_APP_LANGUAGE = "app_language"
         private const val PREFS_FILE_NAME = "gk_ai_agent_secure_prefs"
         private const val KEY_GEMINI_API = "gemini_api_key"
         private const val KEY_API_KEY_POOL = "gemini_api_key_pool_json"
