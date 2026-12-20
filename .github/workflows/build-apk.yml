@@ -1,0 +1,80 @@
+name: Build, Test & Release Android APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Generate CI Release Signing Keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore release.keystore \
+            -storepass "${{ secrets.KEYSTORE_PASSWORD || 'gkhackter2026' }}" \
+            -alias "${{ secrets.KEY_ALIAS || 'gkagent' }}" \
+            -keypass "${{ secrets.KEY_PASSWORD || 'gkhackter2026' }}" \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=GK AI Agent, OU=OpenSource, O=GKHackter, L=Bhuj, ST=Gujarat, C=IN"
+
+      - name: Run Unit, Robolectric & Jetpack Compose UI Tests
+        run: ./gradlew testDebugUnitTest
+
+      - name: Build Signed Release & Debug APKs
+        env:
+          KEYSTORE_PATH: release.keystore
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'gkhackter2026' }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'gkagent' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'gkhackter2026' }}
+        run: ./gradlew assembleRelease assembleDebug
+
+      - name: Verify Signed Release APK
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" verify --verbose "$PWD/app/build/outputs/apk/release/app-release.apk"
+          cp app/build/outputs/apk/release/app-release.apk GK-AI-Agent-release-signed.apk
+          cp app/build/outputs/apk/debug/app-debug.apk GK-AI-Agent-debug.apk
+
+      - name: Upload APK Workflow Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gk-ai-agent-apks
+          path: |
+            GK-AI-Agent-release-signed.apk
+            GK-AI-Agent-debug.apk
+
+      - name: Publish Signed APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="v1.0.${{ github.run_number }}"
+          gh release create "$TAG_NAME" \
+            GK-AI-Agent-release-signed.apk \
+            GK-AI-Agent-debug.apk \
+            --title "GK AI Agent $TAG_NAME" \
+            --notes "Automated verified build of GK AI Agent (Kotlin + Jetpack Compose + Material 3). Includes signed Release APK and Debug APK."
