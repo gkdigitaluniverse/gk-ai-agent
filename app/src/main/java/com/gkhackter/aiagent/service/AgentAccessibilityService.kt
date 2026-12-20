@@ -750,12 +750,8 @@ class AgentAccessibilityService : AccessibilityService() {
             entry = lastIndexedUiMap.firstOrNull { it.id == id }
         }
         val target = entry ?: return false to "UI ID [$id] नहीं मिला। पहले get_ui_map कॉल करें।"
-        val ok = tapAt(target.centerX.toFloat(), target.centerY.toFloat())
-        return if (ok) {
-            true to "ID [$id] (${target.label}) पर टैप किया गया।"
-        } else {
-            false to "ID [$id] (${target.label}) पर टैप विफल रहा।"
-        }
+        performHumanTap(target.centerX.toFloat(), target.centerY.toFloat())
+        return true to "ID [$id] (${target.label}) पर टैप किया गया।"
     }
 
     fun pasteIntoUiId(id: Int, text: String, appendIfNonEmpty: Boolean = false): Pair<Boolean, String> {
@@ -765,7 +761,7 @@ class AgentAccessibilityService : AccessibilityService() {
             entry = lastIndexedUiMap.firstOrNull { it.id == id }
         }
         val target = entry ?: return false to "UI ID [$id] नहीं मिला। पहले get_ui_map कॉल करें।"
-        tapAt(target.centerX.toFloat(), target.centerY.toFloat())
+        performHumanTap(target.centerX.toFloat(), target.centerY.toFloat())
         Thread.sleep(220L)
         return typeTextIntoFocusedNode(text, appendIfNonEmpty)
     }
