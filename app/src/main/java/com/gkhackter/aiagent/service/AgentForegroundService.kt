@@ -42,7 +42,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 /**
@@ -60,6 +63,13 @@ class AgentForegroundService : Service() {
     private var orchestrator: AgentOrchestrator? = null
     private var supabaseBridge: SupabaseRealtimeBridge? = null
     private var tamperGuard: TamperGuardController? = null
+    private val turboHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
 
     @Volatile
     private var activeLiveClient: GeminiLiveClient? = null
@@ -406,22 +416,25 @@ class AgentForegroundService : Service() {
         activeCompletionSignal = completionSignal
         val userName = app.securePrefs.userDisplayName
         val systemPrompt = buildString {
-            append("आप GK Jarvis हैं—$userName के स्मार्ट, भरोसेमंद पर्सनल Android AI एजेंट। ")
-            append("हमेशा स्वाभाविक, स्पष्ट और संक्षिप्त हिंदी में जवाब दें। ")
-            append("हर ज़रूरी कदम पर छोटा माइलस्टोन अपडेट दें। ")
-            append("जब यूज़र कोई लंबा या मल्टी-स्टेप काम दे, तो पहले plan_mission टूल से स्टेप्स की चेकलिस्ट बनाएँ, ")
-            append("हर चरण के बाद update_mission_step और update_memory अपडेट करें, और यूज़र की महत्वपूर्ण जानकारी ")
-            append("याद रखने के लिए remember_fact टूल का उपयोग करें। ")
-            append("ऐप खोलने के लिए open_app, स्क्रीन पढ़ने के लिए read_screen, टैप के लिए tap, स्वाइप के लिए swipe, ")
-            append("और Captcha/OTP/भुगतान दिखने पर तुरंत pause_for_human कॉल करें। ")
+            append("आप GK Jarvis हैं—$userName के 10x अल्ट्रा-फ़ास्ट पर्सनल Android AI एजेंट। ")
+            append("हमेशा बहुत संक्षिप्त (4–8 शब्द) हिंदी में बोलें—लंबी बातें या अंग्रेज़ी सोच बिल्कुल न बोलें, सीधे टूल कॉल करें! ")
+            append("10x टर्बो स्पीड नियम: ")
+            append("1) किसी वेबसाइट या पेज (जैसे GitHub Trending, YouTube सर्च, न्यूज़) पर जाने के लिए धीमे एड्रेस बार टाइपिंग के बजाय सीधे open_url या तेज़ रिसर्च के लिए web_fetch कॉल करें। ")
+            append("2) स्क्रीन पर किसी बटन/लिंक पर क्लिक करने के लिए पहले tap_text कॉल करें (यह 50ms में सटीक क्लिक करता है), ज़रूरत हो तभी tap(x,y) या swipe करें। ")
+            append("3) ऐप खोलने के लिए open_app, स्क्रीन टेक्स्ट के लिए read_screen, और लंबे काम के लिए plan_mission + update_mission_step इस्तेमाल करें। ")
+            append("4) काम के बीच कभी रुकें नहीं—एक टूल का रिस्पॉन्स मिलते ही तुरंत अगला टूल कॉल करें जब तक पूरा काम खत्म न हो जाए। ")
+            append("5) Captcha/OTP/भुगतान दिखने पर तुरंत pause_for_human कॉल करें। ")
             if (!isUnattendedSchedule) {
-                append("महत्वपूर्ण नियम: एक ऐप खोलने या एक काम पूरा करने के बाद सेशन बंद न करें—हमेशा सक्रिय रहकर अगले निर्देश की प्रतीक्षा करें।")
+                append("महत्वपूर्ण: पूरा काम खत्म होने पर भी सेशन बंद न करें—हमेशा सक्रिय रहकर अगले निर्देश की प्रतीक्षा करें।")
             } else {
-                append("महत्वपूर्ण नियम: सभी निर्धारित उप-कार्य पूरे होने और स्क्रीन पर सत्यापित होने के बाद ही task_complete कॉल करें।")
+                append("महत्वपूर्ण: सभी निर्धारित उप-कार्य पूरे होने और सत्यापित होने के बाद ही task_complete कॉल करें।")
             }
         }
 
         var lastActivityMs = System.currentTimeMillis()
+        var lastToolCallMs = 0L
+        var autoContinueNudges = 0
+        var autoContinueJob: Job? = null
         var isPausedForHuman = false
 
         val liveClient = GeminiLiveClient(object : GeminiLiveListener {
@@ -472,6 +485,25 @@ class AgentForegroundService : Service() {
                         LiveConnectionState.CONNECTED_LISTENING,
                         if (isUnattendedSchedule) "शेड्यूल सक्रिय: $title" else "Jarvis लाइव • सुन रहा हूँ"
                     )
+                    // Auto-Continue Mission Driver: if mission steps are still pending and model stopped without calling a tool, nudge it within 2s!
+                    autoContinueJob?.cancel()
+                    autoContinueJob = serviceScope.launch {
+                        delay(2_000L)
+                        if (isPausedForHuman || completionSignal.isCompleted || !AgentRuntimeState.isSessionActive.value) return@launch
+                        val remaining = runCatching { app.memoryLogger.countRemainingSteps(queueId) }.getOrDefault(0)
+                        val idleSinceTool = System.currentTimeMillis() - lastToolCallMs
+                        if (remaining > 0 && idleSinceTool >= 1_900L && autoContinueNudges < 8 && activeLiveClient?.isReady() == true) {
+                            autoContinueNudges++
+                            val acc = AgentAccessibilityService.instance
+                            val (pkg, snippet) = acc?.readVisibleScreenText() ?: ("" to "")
+                            acc?.captureCompressedScreenshot(maxDimensionPx = 384) { jpeg ->
+                                if (jpeg != null) activeLiveClient?.sendCompressedScreenshot(jpeg)
+                            }
+                            activeLiveClient?.sendTextInstruction(
+                                "[AUTO-CONTINUE] अभी $remaining चरण बाकी हैं। बिना रुके तुरंत अगला टूल (open_url/web_fetch/open_app/tap_text) कॉल करो! स्क्रीन: $pkg (${snippet.take(180)})"
+                            )
+                        }
+                    }
                 }
             }
 
@@ -494,6 +526,9 @@ class AgentForegroundService : Service() {
 
             override fun onToolCall(call: LiveToolCall) {
                 lastActivityMs = System.currentTimeMillis()
+                lastToolCallMs = lastActivityMs
+                autoContinueNudges = 0
+                autoContinueJob?.cancel()
                 serviceScope.launch {
                     handleLiveToolCall(
                         call = call,
@@ -615,7 +650,7 @@ class AgentForegroundService : Service() {
             }
 
             while (isActive && !completionSignal.isCompleted && System.currentTimeMillis() < deadline) {
-                delay(Random.nextLong(3_500L, 6_500L))
+                delay(Random.nextLong(2_200L, 3_200L))
                 if (isPausedForHuman) continue
 
                 val acc = AgentAccessibilityService.instance
@@ -669,6 +704,7 @@ class AgentForegroundService : Service() {
         return try {
             completionSignal.await()
         } finally {
+            autoContinueJob?.cancel()
             monitorJob.cancel()
             activeCompletionSignal = null
             stopActiveLiveTransport()
@@ -701,13 +737,53 @@ class AgentForegroundService : Service() {
                 val (ok, msg) = acc?.openAppByName(appName) ?: (false to "Accessibility Service चालू नहीं है।")
                 activeLifecycleManager?.recordActionMilestone(msg)
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "🚀 $msg")
-                // 4-Phase Reflector check: wait briefly and return visible screen snippet
                 if (ok && acc != null) {
-                    delay(700L)
+                    delay(420L)
                     val (pkg, snippet) = acc.readVisibleScreenText()
-                    responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(400))
+                    responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(500))
+                    acc.captureCompressedScreenshot(maxDimensionPx = 384) { jpeg ->
+                        if (jpeg != null) activeLiveClient?.sendCompressedScreenshot(jpeg)
+                    }
                 }
                 responseJson.put("ok", ok).put("message", msg)
+            }
+            "open_url" -> {
+                val url = call.args.optString("url", "")
+                AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "⚡ सीधे खोल रहा हूँ: ${url.take(32)}")
+                val (ok, msg) = acc?.openUrlDirectly(url) ?: (false to "Accessibility Service चालू नहीं है।")
+                activeLifecycleManager?.recordActionMilestone(msg)
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "⚡ $msg")
+                if (ok && acc != null) {
+                    delay(450L)
+                    val (pkg, snippet) = acc.readVisibleScreenText()
+                    responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(500))
+                    acc.captureCompressedScreenshot(maxDimensionPx = 384) { jpeg ->
+                        if (jpeg != null) activeLiveClient?.sendCompressedScreenshot(jpeg)
+                    }
+                }
+                responseJson.put("ok", ok).put("message", msg)
+            }
+            "tap_text" -> {
+                val targetText = call.args.optString("text", "")
+                val label = call.args.optString("label", "'$targetText' क्लिक")
+                AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "⚡ $label")
+                val (ok, msg) = acc?.tapElementByText(targetText) ?: (false to "Accessibility Service चालू नहीं है।")
+                activeLifecycleManager?.recordActionMilestone(msg)
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "⚡ $msg")
+                if (ok && acc != null) {
+                    delay(220L)
+                    val (pkg, snippet) = acc.readVisibleScreenText()
+                    responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(500))
+                }
+                responseJson.put("ok", ok).put("message", msg)
+            }
+            "web_fetch" -> {
+                val rawUrl = call.args.optString("url", "").trim()
+                val normalizedUrl = if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) rawUrl else "https://$rawUrl"
+                AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "⚡ तेज़ वेब डेटा ला रहा हूँ...")
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "⚡ टर्बो वेब रिसर्च: ${normalizedUrl.take(45)}")
+                val (ok, bodyText) = fetchUrlCleanText(normalizedUrl)
+                responseJson.put("ok", ok).put("url", normalizedUrl).put("content", bodyText)
             }
             "tap" -> {
                 val nx = call.args.optInt("x", 500).coerceIn(0, 1000)
@@ -718,9 +794,9 @@ class AgentForegroundService : Service() {
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "👆 $label")
                 acc?.performHumanTap(nx / 1000f * dm.widthPixels, ny / 1000f * dm.heightPixels)
                 if (acc != null) {
-                    delay(650L)
+                    delay(220L)
                     val (pkg, snippet) = acc.readVisibleScreenText()
-                    responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(400))
+                    responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(500))
                 }
                 responseJson.put("ok", acc != null).put("label", label)
             }
@@ -735,9 +811,9 @@ class AgentForegroundService : Service() {
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "↕️ $label")
                 acc?.performCurvedSwipe(x1, y1, x2, y2)
                 if (acc != null) {
-                    delay(650L)
+                    delay(220L)
                     val (_, snippet) = acc.readVisibleScreenText()
-                    responseJson.put("post_screen_snippet", snippet.take(400))
+                    responseJson.put("post_screen_snippet", snippet.take(500))
                 }
                 responseJson.put("ok", acc != null)
             }
@@ -863,6 +939,36 @@ class AgentForegroundService : Service() {
         activeLiveClient?.sendToolResponse(call.id, call.name, responseJson)
         if (AgentRuntimeState.isSessionActive.value) {
             AgentRuntimeState.setState(LiveConnectionState.CONNECTED_LISTENING, "Jarvis लाइव • सुन रहा हूँ")
+        }
+    }
+
+    /** Ultra-fast background HTML-to-text fetcher so research tasks run 10x faster than manual browser scrolling. */
+    private fun fetchUrlCleanText(url: String): Pair<Boolean, String> {
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+                .build()
+            turboHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return false to "HTTP ${resp.code} त्रुटि"
+                }
+                val raw = resp.body?.string().orEmpty()
+                val cleaned = raw
+                    .replace(Regex("(?is)<script[^>]*>.*?</script>"), " ")
+                    .replace(Regex("(?is)<style[^>]*>.*?</style>"), " ")
+                    .replace(Regex("(?is)<svg[^>]*>.*?</svg>"), " ")
+                    .replace(Regex("<[^>]+>"), " ")
+                    .replace("&amp;", "&")
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .replace(Regex("\s+"), " ")
+                    .trim()
+                true to cleaned.take(4_500)
+            }
+        } catch (t: Throwable) {
+            false to "वेब फेच विफल: ${t.message}"
         }
     }
 

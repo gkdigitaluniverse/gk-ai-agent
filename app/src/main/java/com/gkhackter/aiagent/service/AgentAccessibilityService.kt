@@ -3,6 +3,7 @@ package com.gkhackter.aiagent.service
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
@@ -225,6 +226,73 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** TURBO: Opens any web URL directly in browser in ~150ms without slow address-bar typing. */
+    fun openUrlDirectly(rawUrl: String): Pair<Boolean, String> {
+        return try {
+            markAgentActionWindow(2_200L)
+            val trimmed = rawUrl.trim()
+            if (trimmed.isBlank()) return false to "खाली URL है।"
+            val normalized = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+                trimmed
+            } else {
+                "https://$trimmed"
+            }
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true to "सीधे खोला: $normalized"
+        } catch (t: Throwable) {
+            false to "URL खोलने में त्रुटि: ${t.message}"
+        }
+    }
+
+    /** TURBO: Instantly clicks any visible UI node matching text/contentDescription in ~50ms. */
+    fun tapElementByText(query: String): Pair<Boolean, String> {
+        return try {
+            val needle = query.trim().lowercase()
+            if (needle.isBlank()) return false to "खाली टेक्स्ट।"
+            val root = rootInActiveWindow ?: return false to "सक्रिय स्क्रीन नहीं मिली।"
+            var bestNode: AccessibilityNodeInfo? = null
+
+            fun search(node: AccessibilityNodeInfo?, depth: Int) {
+                if (node == null || depth > 22 || bestNode != null) return
+                val t = node.text?.toString()?.trim()?.lowercase().orEmpty()
+                val d = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                if (node.isVisibleToUser && (t == needle || d == needle || t.contains(needle) || d.contains(needle))) {
+                    bestNode = node
+                    return
+                }
+                for (i in 0 until node.childCount) {
+                    search(node.getChild(i), depth + 1)
+                }
+            }
+            search(root, 0)
+            val target = bestNode ?: return false to "'$query' स्क्रीन पर नहीं मिला।"
+
+            markAgentActionWindow(1_500L)
+            var clickable: AccessibilityNodeInfo? = target
+            var hops = 0
+            while (clickable != null && !clickable.isClickable && hops < 5) {
+                clickable = clickable.parent
+                hops++
+            }
+            if (clickable != null && clickable.isClickable && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                lastAgentGestureEndMs = System.currentTimeMillis()
+                return true to "'$query' पर तुरंत क्लिक किया।"
+            }
+            val rect = Rect()
+            target.getBoundsInScreen(rect)
+            if (rect.width() > 0 && rect.height() > 0) {
+                performHumanTap(rect.exactCenterX(), rect.exactCenterY())
+                return true to "'$query' पर टैप किया।"
+            }
+            false to "'$query' क्लिक नहीं हो सका।"
+        } catch (t: Throwable) {
+            false to "टैप त्रुटि: ${t.message}"
+        }
+    }
+
     fun showFloatingPill(statusLabel: String, state: KillSwitchColorState = KillSwitchColorState.GREEN_ACTIVE) {
         serviceScope.launch {
             try {
@@ -309,7 +377,7 @@ class AgentAccessibilityService : AccessibilityService() {
             return
         }
         val now = System.currentTimeMillis()
-        if (now - lastScreenshotMs < 1_000L) {
+        if (now - lastScreenshotMs < 450L) {
             onResult(null)
             return
         }
@@ -373,7 +441,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     fun performHumanTap(xPx: Float, yPx: Float) {
         try {
-            val duration = Random.nextLong(65L, 140L)
+            val duration = Random.nextLong(35L, 65L)
             markAgentActionWindow(duration + 1_600L)
             val path = Path().apply { moveTo(xPx.coerceAtLeast(1f), yPx.coerceAtLeast(1f)) }
             val gesture = GestureDescription.Builder()
@@ -393,7 +461,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     fun performCurvedSwipe(x1: Float, y1: Float, x2: Float, y2: Float) {
         try {
-            val duration = Random.nextLong(240L, 460L)
+            val duration = Random.nextLong(140L, 230L)
             markAgentActionWindow(duration + 1_800L)
             val midX = ((x1 + x2) / 2f + Random.nextFloat() * 48f - 24f).coerceAtLeast(1f)
             val midY = ((y1 + y2) / 2f + Random.nextFloat() * 30f - 15f).coerceAtLeast(1f)
@@ -561,7 +629,13 @@ class AgentAccessibilityService : AccessibilityService() {
             "telegram" to "org.telegram.messenger",
             "gmail" to "com.google.android.gm",
             "maps" to "com.google.android.apps.maps",
-            "play store" to "com.android.vending"
+            "play store" to "com.android.vending",
+            "keep" to "com.google.android.keep",
+            "google keep" to "com.google.android.keep",
+            "keep notes" to "com.google.android.keep",
+            "notes" to "com.google.android.keep",
+            "नोट्स" to "com.google.android.keep",
+            "कीप" to "com.google.android.keep"
         )
     }
 }

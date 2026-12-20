@@ -222,6 +222,10 @@ class GeminiLiveClient(
                     )
                 )
             )
+        if (modelId.lowercase().contains("gemini-2.5")) {
+            // Disable slow chain-of-thought latency for 10x faster real-time automation
+            generationConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+        }
 
         val setup = JSONObject()
             .put("model", modelResource)
@@ -282,6 +286,32 @@ class GeminiLiveClient(
                     "Launch an installed Android app by display name (e.g. Chrome, YouTube, WhatsApp, Gemini) or package name",
                     JSONObject().put("app_name", JSONObject().put("type", "STRING")),
                     listOf("app_name")
+                )
+            )
+            .put(
+                decl(
+                    "open_url",
+                    "TURBO: Open any web URL directly in browser in 0.15s (e.g. https://github.com/trending or https://youtube.com/results?search_query=...). Always prefer this over manually typing URLs in Chrome.",
+                    JSONObject().put("url", JSONObject().put("type", "STRING")),
+                    listOf("url")
+                )
+            )
+            .put(
+                decl(
+                    "tap_text",
+                    "TURBO: Instantly click any visible button, tab, link, or input field matching exact or partial text on screen in 50ms. Prefer this over guessing x,y coordinates.",
+                    JSONObject()
+                        .put("text", JSONObject().put("type", "STRING"))
+                        .put("label", JSONObject().put("type", "STRING")),
+                    listOf("text")
+                )
+            )
+            .put(
+                decl(
+                    "web_fetch",
+                    "TURBO 10X RESEARCH: Fetch and extract clean readable text directly from any public web URL (e.g. https://github.com/trending, news, docs) in 0.3 seconds without slow manual scrolling.",
+                    JSONObject().put("url", JSONObject().put("type", "STRING")),
+                    listOf("url")
                 )
             )
             .put(
@@ -445,6 +475,7 @@ class GeminiLiveClient(
             if (parts != null) {
                 for (i in 0 until parts.length()) {
                     val part = parts.optJSONObject(i) ?: continue
+                    if (part.optBoolean("thought", false)) continue
                     val txt = part.optString("text", "")
                     if (txt.isNotBlank()) listener.onAssistantTranscript(txt)
                     val inlineData = part.optJSONObject("inlineData")

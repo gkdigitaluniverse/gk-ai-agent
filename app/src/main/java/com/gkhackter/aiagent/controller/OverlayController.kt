@@ -76,6 +76,7 @@ class OverlayController(
     private var controlPillParams: WindowManager.LayoutParams? = null
     private var quickInputRow: LinearLayout? = null
     private var quickEditText: EditText? = null
+    private var micStatusHeaderView: TextView? = null
     private var pauseBtnView: TextView? = null
     private var silentBtnView: TextView? = null
 
@@ -242,6 +243,7 @@ class OverlayController(
 
         val orb = JarvisOrbView(context).apply {
             keepScreenOn = true
+            setMicMuted(AgentRuntimeState.isMicMuted.value)
         }
         val params = WindowManager.LayoutParams(
             orbSizePx,
@@ -381,16 +383,28 @@ class OverlayController(
             }
         }
 
+        val isMutedNow = AgentRuntimeState.isMicMuted.value
+        val isSilentNow = AgentRuntimeState.isSilentLibraryMode.value
+
+        val statusHeader = TextView(context).apply {
+            text = if (isMutedNow) "🔴 माइक बंद है (म्यूट)" else "🟢 माइक चालू है (सुन रहा है)"
+            textSize = 12f
+            setTextColor(Color.parseColor(if (isMutedNow) "#FCA5A5" else "#6EE7B7"))
+            setPadding((4 * d).toInt(), 0, (4 * d).toInt(), (6 * d).toInt())
+        }
+        micStatusHeaderView = statusHeader
+        root.addView(statusHeader)
+
         val pauseBtn = makeActionChip(
-            if (AgentRuntimeState.isMicMuted.value) "▶ सुनें" else "⏸ म्यूट",
-            "#1E293B"
+            if (isMutedNow) "🎙️ माइक चालू करें" else "🔇 माइक बंद करें",
+            if (isMutedNow) "#059669" else "#991B1B"
         ) {
             onPauseResumeClicked()
         }
         pauseBtnView = pauseBtn
 
         val silentBtn = makeActionChip(
-            if (AgentRuntimeState.isSilentLibraryMode.value) "🔇 साइलेंट" else "🔊 आवाज़",
+            if (isSilentNow) "🔊 आवाज़ चालू करें" else "🔇 आवाज़ बंद करें",
             "#1E293B"
         ) {
             onSilentToggleClicked()
@@ -496,6 +510,7 @@ class OverlayController(
         controlPillParams = null
         quickInputRow = null
         quickEditText = null
+        micStatusHeaderView = null
         pauseBtnView = null
         silentBtnView = null
     }
@@ -638,12 +653,20 @@ class OverlayController(
             }
             launch {
                 AgentRuntimeState.isMicMuted.collectLatest { muted ->
-                    pauseBtnView?.text = if (muted) "▶ सुनें" else "⏸ म्यूट"
+                    orbView?.setMicMuted(muted)
+                    micStatusHeaderView?.text = if (muted) "🔴 माइक बंद है (म्यूट)" else "🟢 माइक चालू है (सुन रहा है)"
+                    micStatusHeaderView?.setTextColor(Color.parseColor(if (muted) "#FCA5A5" else "#6EE7B7"))
+                    pauseBtnView?.text = if (muted) "🎙️ माइक चालू करें" else "🔇 माइक बंद करें"
+                    (pauseBtnView?.background as? GradientDrawable)?.setColor(
+                        Color.parseColor(if (muted) "#059669" else "#991B1B")
+                    )
+                    val baseStep = AgentRuntimeState.currentStepLabel.value.ifBlank { AgentRuntimeState.statusBanner.value }
+                    captionStepView?.text = if (muted) "🔴 माइक बंद • $baseStep" else baseStep
                 }
             }
             launch {
                 AgentRuntimeState.isSilentLibraryMode.collectLatest { silent ->
-                    silentBtnView?.text = if (silent) "🔇 साइलेंट" else "🔊 आवाज़"
+                    silentBtnView?.text = if (silent) "🔊 आवाज़ चालू करें" else "🔇 आवाज़ बंद करें"
                     captionPillView?.visibility = computeCaptionVisibility()
                 }
             }
@@ -664,8 +687,19 @@ class OverlayController(
      */
     private class JarvisOrbView(context: Context) : View(context) {
         private var visualState: JarvisVisualState = JarvisVisualState.CONNECTED_LISTENING
+        private var isMicMuted: Boolean = false
         private var amplitude: Float = 0f
         private var rotationDeg: Float = 0f
+        private val slashBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CC090F1E")
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val slashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#EF4444")
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
 
         private val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -712,6 +746,12 @@ class OverlayController(
 
         fun setAudioAmplitude(amp: Float) {
             amplitude = amp.coerceIn(0f, 1f)
+            invalidate()
+        }
+
+        fun setMicMuted(muted: Boolean) {
+            if (isMicMuted == muted) return
+            isMicMuted = muted
             invalidate()
         }
 
@@ -768,8 +808,18 @@ class OverlayController(
 
             // Center emblem "GK"
             textPaint.textSize = coreR * 0.65f
+            textPaint.alpha = if (isMicMuted) 175 else 255
             val textY = cy - (textPaint.descent() + textPaint.ascent()) / 2f
             canvas.drawText("GK", cx, textY, textPaint)
+
+            // Unmistakable diagonal red slash line (लिट्टी) across the GK Orb whenever Mic is OFF
+            if (isMicMuted) {
+                val offset = coreR * 0.72f
+                slashBgPaint.strokeWidth = maxR * 0.19f
+                slashPaint.strokeWidth = maxR * 0.11f
+                canvas.drawLine(cx - offset, cy - offset, cx + offset, cy + offset, slashBgPaint)
+                canvas.drawLine(cx - offset, cy - offset, cx + offset, cy + offset, slashPaint)
+            }
         }
     }
 }

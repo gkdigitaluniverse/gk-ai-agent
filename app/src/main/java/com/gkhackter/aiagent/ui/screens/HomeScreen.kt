@@ -275,19 +275,31 @@ fun HomeScreen(
                             )
                         }
                         if (isSessionActive) {
-                            IconButton(
-                                onClick = { viewModel.toggleMicMute() },
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isMicMuted) BrandGreen else BrandRed,
                                 modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(ObsidianCardAlt)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { viewModel.toggleMicMute() }
                             ) {
-                                Icon(
-                                    imageVector = if (isMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                                    contentDescription = "माइक म्यूट",
-                                    tint = if (isMicMuted) BrandAmber else JarvisCyan,
-                                    modifier = Modifier.size(19.dp)
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isMicMuted) Icons.Default.Mic else Icons.Default.MicOff,
+                                        contentDescription = "माइक चालू या बंद करें",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (isMicMuted) "माइक चालू करें" else "माइक बंद करें",
+                                        color = Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
@@ -510,6 +522,12 @@ fun HomeScreen(
                         if (commandInput.isNotBlank()) {
                             viewModel.sendTextCommand(commandInput)
                             commandInput = ""
+                            if (perms.coreLiveReady && apiKey.isNotBlank()) {
+                                uiScope.launch {
+                                    delay(220L)
+                                    onMinimizeToHome()
+                                }
+                            }
                         }
                     },
                     modifier = Modifier
