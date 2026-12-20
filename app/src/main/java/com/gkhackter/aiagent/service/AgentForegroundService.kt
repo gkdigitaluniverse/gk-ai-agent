@@ -16,6 +16,7 @@ import com.gkhackter.aiagent.GkAiAgentApp
 import com.gkhackter.aiagent.agent.AgentOrchestrator
 import com.gkhackter.aiagent.agent.AgentRuntimeState
 import com.gkhackter.aiagent.agent.TranscriptStreamBuffer
+import com.gkhackter.aiagent.agent.ScreenChangeVerifier
 import com.gkhackter.aiagent.agent.FeedItemType
 import com.gkhackter.aiagent.agent.JarvisVisualState
 import com.gkhackter.aiagent.agent.LiveConnectionState
@@ -65,6 +66,8 @@ import kotlin.random.Random
  *   and Hands-Free "OK GK" Background Wake-Word with lock-screen awareness.
  */
 class AgentForegroundService : Service() {
+
+    private val screenChangeVerifier = ScreenChangeVerifier()
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var wakeLock: PowerManager.WakeLock? = null
@@ -525,7 +528,7 @@ class AgentForegroundService : Service() {
             append("1) कोई भी वेबसाइट या वेब टूल (जैसे Google Flow, Kaggle, GitHub, ChatGPT वेब, Canva या कोई भी सर्च) खोलने के लिए कभी होम स्क्रीन पर tap_text न करें—सीधे open_url('Google Flow') या पूरा URL कॉल करें! ")
             append("2) कोई भी ऐप (Instagram, YouTube, WhatsApp, Chrome, XRecorder आदि) खोलने के लिए सीधे open_app कॉल करें, फिर स्क्रीन पढ़कर tap_text, scroll_and_find_text, tap और type_text से अगला हर चरण पूरा करें। ")
             append("3) स्क्रीन रिकॉर्डिंग चालू करने के लिए open_quick_settings कॉल करके 'Screen Recorder' या 'स्क्रीन रिकॉर्डर' पर tap_text करें (या open_app('XRecorder') चलाएँ)। ")
-            append("4) वीडियो बनने या पेज लोड होने के लिए wait_seconds(5) कॉल करें और फिर स्क्रीन देखकर आगे बढ़ें। ")
+            append("4) वीडियो बनने या पेज लोड होने के लिए wait_seconds(5) कॉल करें और फिर स्क्रीन देखकर आगे बढ़ें। 5) अगर किसी टूल के बाद screen_changed=false आए या एक्शन फ़ेल हो, तो बार-बार माफ़ी बिल्कुल मत माँगो—तुरंत retry_hint देखकर दूसरा रास्ता (get_ui_map, tap_id, scroll_and_find_text, wait_seconds) अपनाओ। ")
             append("5) सेल्फ़-ऐप कंट्रोल: शेड्यूल, वॉचडॉग, साइलेंट मोड या भाषा बदलने के लिए सीधे create_schedule, list_schedules, delete_schedule, set_watchdog_mode, set_silent_mode, set_app_language या get_app_status कॉल करें। ")
             append("6) सुरक्षा नियम: पुरानी Google Keep नोट या API Key कभी ओवरराइट न करें (पहले save_internal_note इस्तेमाल करें)। OTP कभी ऑटो-फ़िल न करें! बैंकिंग/पासवर्ड/लॉगिन स्क्रीन पर पहले रुककर कहें 'यहाँ आपकी गोपनीय जानकारी है, कृपया आप खुद कर लें।'—और तभी आगे बढ़ें जब यूज़र कहे 'मेरे पास टाइम नहीं है, तुम ही कर दो'। ")
             append("7) नई चैट में कभी पुराने अधूरे काम पर वापस न जाएँ। ")
@@ -1052,15 +1055,20 @@ class AgentForegroundService : Service() {
             "tap_text" -> {
                 val targetText = call.args.optString("text", "")
                 val label = call.args.optString("label", "'$targetText' क्लिक")
+                val (beforePkg, beforeText) = acc?.readVisibleScreenText() ?: ("" to "")
                 AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "⚡ $label")
                 val (ok, msg) = acc?.tapElementByText(targetText) ?: (false to "Accessibility Service चालू नहीं है।")
                 activeLifecycleManager?.recordActionMilestone(msg)
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "⚡ $msg")
                 if (!isUnattendedSchedule && activeChatId > 0L) memoryLogger.recordChatMessage(activeChatId, FeedItemType.ACTION_MILESTONE, "⚡ $msg")
-                if (ok && acc != null) {
-                    delay(220L)
+                if (acc != null) {
+                    delay(260L)
                     val (pkg, snippet) = acc.readVisibleScreenText()
-                    responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(500))
+                    val v = screenChangeVerifier.verify(beforePkg, beforeText, pkg, snippet)
+                    responseJson.put("post_package", pkg)
+                        .put("post_screen_snippet", snippet.take(500))
+                        .put("screen_changed", v.screenChanged)
+                    if (v.retryHint != null) responseJson.put("retry_hint", v.retryHint)
                 }
                 responseJson.put("ok", ok).put("message", msg)
             }
@@ -1076,15 +1084,20 @@ class AgentForegroundService : Service() {
                 val nx = call.args.optInt("x", 500).coerceIn(0, 1000)
                 val ny = call.args.optInt("y", 500).coerceIn(0, 1000)
                 val label = call.args.optString("label", "स्क्रीन टैप")
+                val (beforePkg, beforeText) = acc?.readVisibleScreenText() ?: ("" to "")
                 AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, label)
                 activeLifecycleManager?.recordActionMilestone(label)
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "👆 $label")
                 if (!isUnattendedSchedule && activeChatId > 0L) memoryLogger.recordChatMessage(activeChatId, FeedItemType.ACTION_MILESTONE, "👆 $label")
                 acc?.performHumanTap(nx / 1000f * dm.widthPixels, ny / 1000f * dm.heightPixels)
                 if (acc != null) {
-                    delay(220L)
+                    delay(260L)
                     val (pkg, snippet) = acc.readVisibleScreenText()
-                    responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(500))
+                    val v = screenChangeVerifier.verify(beforePkg, beforeText, pkg, snippet)
+                    responseJson.put("post_package", pkg)
+                        .put("post_screen_snippet", snippet.take(500))
+                        .put("screen_changed", v.screenChanged)
+                    if (v.retryHint != null) responseJson.put("retry_hint", v.retryHint)
                 }
                 responseJson.put("ok", acc != null).put("label", label)
             }
@@ -1210,6 +1223,7 @@ class AgentForegroundService : Service() {
             }
             "tap_id" -> {
                 val targetId = call.args.optInt("id", -1)
+                val (beforePkg, beforeText) = acc?.readVisibleScreenText() ?: ("" to "")
                 AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "🎯 UI ID [$targetId] टैप कर रहा हूँ...")
                 val (ok, msg) = acc?.tapByUiId(targetId)
                     ?: (false to "Accessibility Service चालू नहीं है।")
@@ -1219,8 +1233,13 @@ class AgentForegroundService : Service() {
                 if (!isUnattendedSchedule && activeChatId > 0L) memoryLogger.recordChatMessage(activeChatId, FeedItemType.ACTION_MILESTONE, logLine)
                 if (acc != null) {
                     delay(350L)
-                    val (pkg, uiMap) = acc.buildIndexedUiMap()
-                    responseJson.put("post_package", pkg).put("post_ui_map", uiMap.take(2000))
+                    val (pkg, afterText) = acc.readVisibleScreenText()
+                    val v = screenChangeVerifier.verify(beforePkg, beforeText, pkg, afterText)
+                    val (_, uiMap) = acc.buildIndexedUiMap()
+                    responseJson.put("post_package", pkg)
+                        .put("post_ui_map", uiMap.take(2000))
+                        .put("screen_changed", v.screenChanged)
+                    if (v.retryHint != null) responseJson.put("retry_hint", v.retryHint)
                     acc.captureCompressedScreenshot(maxDimensionPx = 768) { jpeg ->
                         if (jpeg != null) activeLiveClient?.sendCompressedScreenshot(jpeg)
                     }
