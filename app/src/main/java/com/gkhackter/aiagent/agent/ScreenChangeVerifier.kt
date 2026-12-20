@@ -22,8 +22,8 @@ class ScreenChangeVerifier {
         afterText: String
     ): VerificationResult {
         val pkgChanged = beforePackage.trim() != afterPackage.trim()
-        val normBefore = beforeText.replace(Regex("\s+"), " ").trim().take(1200)
-        val normAfter = afterText.replace(Regex("\s+"), " ").trim().take(1200)
+        val normBefore = beforeText.replace(Regex("\\s+"), " ").trim().take(1200)
+        val normAfter = afterText.replace(Regex("\\s+"), " ").trim().take(1200)
         val textChanged = normBefore != normAfter
         val changed = pkgChanged || textChanged
 
