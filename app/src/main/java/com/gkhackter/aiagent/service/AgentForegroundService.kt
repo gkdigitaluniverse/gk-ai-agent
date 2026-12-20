@@ -963,7 +963,7 @@ class AgentForegroundService : Service() {
                     .replace("&lt;", "<")
                     .replace("&gt;", ">")
                     .replace("&quot;", "\"")
-                    .replace(Regex("\s+"), " ")
+                    .replace(Regex("\\s+"), " ")
                     .trim()
                 true to cleaned.take(4_500)
             }
