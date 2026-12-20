@@ -3,15 +3,17 @@ package com.gkhackter.aiagent
 import com.gkhackter.aiagent.controller.WakeWordController
 import com.gkhackter.aiagent.security.GuardrailOutcome
 import com.gkhackter.aiagent.security.SecurityGuardrail
+import com.gkhackter.aiagent.service.AgentAccessibilityService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Unit tests verifying Phase 3 Smart Autonomy (OTP strictly never bypassable,
- * non-OTP sensitive override works ONLY with explicit user command) and
- * Hands-Free "OK GK" Wake-Word matching in both Hindi and English.
+ * Unit tests verifying GK v4.3 features:
+ * - Smart Autonomy (OTP strictly never bypassable; non-OTP sensitive step pauses then allows on explicit override)
+ * - Hands-Free "जय श्री राम" / "Jai Shri Ram" Wake-Word matching & command extraction
+ * - Phase 4 Smart Web Portal URL Resolution (Google Flow, Kaggle, GitHub, auto Google Search)
  */
 class Phase2And3FeaturesTest {
 
@@ -67,13 +69,33 @@ class Phase2And3FeaturesTest {
     }
 
     @Test
-    fun wakeWordMatchesHindiAndEnglishOkGkAndExtractsTrailingCommand() {
-        assertTrue(WakeWordController.matchesWakePhrase("OK GK YouTube kholo"))
-        assertTrue(WakeWordController.matchesWakePhrase("ओके जीके आज का ट्रेंडिंग बताओ"))
-        assertTrue(WakeWordController.matchesWakePhrase("Okay GK"))
+    fun wakeWordMatchesJaiShriRamInHindiAndEnglishAndExtractsTrailingCommand() {
+        assertTrue(WakeWordController.matchesWakePhrase("जय श्री राम इंस्टाग्राम खोलो"))
+        assertTrue(WakeWordController.matchesWakePhrase("Jai Shri Ram Google Flow kholo"))
+        assertTrue(WakeWordController.matchesWakePhrase("Jay Shree Ram"))
         assertFalse(WakeWordController.matchesWakePhrase("Hello world"))
 
-        assertEquals("YouTube kholo", WakeWordController.extractCommandAfterWake("OK GK YouTube kholo"))
-        assertEquals("आज का ट्रेंडिंग बताओ", WakeWordController.extractCommandAfterWake("ओके जीके आज का ट्रेंडिंग बताओ"))
+        assertEquals("इंस्टाग्राम खोलो", WakeWordController.extractCommandAfterWake("जय श्री राम इंस्टाग्राम खोलो"))
+        assertEquals("Google Flow kholo", WakeWordController.extractCommandAfterWake("Jai Shri Ram Google Flow kholo"))
+    }
+
+    @Test
+    fun smartUrlResolverRoutesGoogleFlowKaggleAndSearchQueriesDirectly() {
+        assertEquals(
+            "https://labs.google/fx/tools/flow",
+            AgentAccessibilityService.resolveSmartUrl("Google Flow")
+        )
+        assertEquals(
+            "https://www.kaggle.com",
+            AgentAccessibilityService.resolveSmartUrl("Kaggle")
+        )
+        assertEquals(
+            "https://github.com/trending",
+            AgentAccessibilityService.resolveSmartUrl("GitHub Trending")
+        )
+        assertTrue(
+            AgentAccessibilityService.resolveSmartUrl("Ram Hanuman milan video")
+                .startsWith("https://www.google.com/search?q=")
+        )
     }
 }

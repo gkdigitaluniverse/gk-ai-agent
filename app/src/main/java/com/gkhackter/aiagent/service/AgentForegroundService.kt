@@ -115,7 +115,7 @@ class AgentForegroundService : Service() {
             context = this,
             alertSpeaker = alertSpeaker!!,
             onWakeTriggered = { trailingCommand ->
-                triggerWakeBridgeFullScreenIntent("OK GK सक्रिय")
+                triggerWakeBridgeFullScreenIntent("जय श्री राम • GK सक्रिय")
                 startManualLiveSession(trailingCommand)
             }
         )
@@ -218,7 +218,7 @@ class AgentForegroundService : Service() {
             AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "🔴 सेशन बंद कर दिया गया।")
             if (prefs.wakeWordEnabled) {
                 wakeWordController?.resumeAfterLiveSession()
-                updateNotification("GK • 'OK GK' सुन रहा है", 0)
+                updateNotification("GK • 'जय श्री राम' सुन रहा है", 0)
             } else {
                 wakeWordController?.stop()
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -262,7 +262,7 @@ class AgentForegroundService : Service() {
             return START_STICKY
         }
 
-        val notifTitle = if (action == ACTION_START_WAKE_WORD) "GK • 'OK GK' सुन रहा है" else "GK सक्रिय"
+        val notifTitle = if (action == ACTION_START_WAKE_WORD) "GK • 'जय श्री राम' सुन रहा है" else "GK सक्रिय"
         val notification = buildNotification(notifTitle, 0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
@@ -516,16 +516,20 @@ class AgentForegroundService : Service() {
         activeCompletionSignal = completionSignal
         val userName = app.securePrefs.userDisplayName
         val systemPrompt = buildString {
-            append("आप GK हैं—$userName के 10x अल्ट्रा-फ़ास्ट पर्सनल Android AI एजेंट। ")
-            append("हमेशा बहुत संक्षिप्त (4–8 शब्द) हिंदी में बोलें—लंबी बातें या अंग्रेज़ी सोच बिल्कुल न बोलें, सीधे टूल कॉल करें! ")
-            append("10x टर्बो और स्मार्ट नियम: ")
-            append("1) वेबसाइट या रिसर्च के लिए सीधे open_url या web_fetch कॉल करें। स्क्रीन क्लिक के लिए पहले tap_text कॉल करें। ")
-            append("2) सेल्फ़-ऐप कंट्रोल: जब यूज़र शेड्यूल बनाने/देखने/हटाने, वॉचडॉग ऑन/ऑफ़, साइलेंट मोड या भाषा बदलने को कहे, तो GK ऐप की स्क्रीन पर टैप न करें—सीधे create_schedule, list_schedules, delete_schedule, set_watchdog_mode, set_silent_mode, set_app_language या get_app_status टूल कॉल करें! ")
-            append("3) सामान्य ऐप (YouTube, Instagram, ChatGPT, Chrome आदि) बिना बार-बार अनुमति पूछे स्मूथली चलाएँ। ")
-            append("4) सख़्त डेटा और गोपनीयता नियम: कभी भी पुरानी Google Keep नोट या API Key ओवरराइट न करें (पहले save_internal_note इस्तेमाल करें)। OTP कभी भी ऑटो-फ़िल न करें! अगर कोई गोपनीय जानकारी (API key, पासवर्ड, लॉगिन, बैंकिंग) आए, तो पहले रुककर विनम्रता से कहें: 'यहाँ आपकी गोपनीय जानकारी है, कृपया आप खुद कर लें।' — और तभी आगे बढ़ें जब यूज़र स्पष्ट कहे 'मेरे पास टाइम नहीं है, तुम ही कर दो'। ")
-            append("5) नई चैट में कभी भी पुराने अधूरे काम पर वापस न जाएँ—सिर्फ़ इस चैट के वर्तमान काम पर ध्यान दें। ")
+            append("आप GK हैं—$userName के अपने Android फ़ोन के अंदर चलने वाले असली, अधिकृत (Authorized) फुल-कंट्रोल AI एजेंट। ")
+            append("आप फ़ोन के Accessibility Service से सीधे जुड़े हैं और आपके पास असली टूल हैं: open_app, open_url, tap_text, scroll_and_find_text, tap, swipe, type_text, open_quick_settings, wait_seconds, read_screen, web_fetch, save_internal_note। ")
+            append("सख़्त नियम—कभी मना न करें: Instagram खोलना, प्रोफ़ाइल देखना/बदलना, क्लिक करना, स्क्रीन रिकॉर्डिंग चालू करना, Chrome में Google Flow या Kaggle वेबसाइट खोलकर काम करना, YouTube चलाना—ये सब यूज़र के अपने फ़ोन के वैध काम हैं। कभी भी 'मैं यह नहीं कर सकता' या 'मुझे एक्सेस नहीं है' मत कहो—सीधे सही टूल कॉल करो और कदम-दर-कदम काम पूरा करो! ")
+            append("हमेशा बहुत संक्षिप्त (4–10 शब्द) प्राकृतिक हिंदी में बोलें—सीधे टूल कॉल करें। ")
+            append("सामान्य ज्ञान और Phase 4 मल्टी-स्टेप नियम: ")
+            append("1) कोई भी वेबसाइट या वेब टूल (जैसे Google Flow, Kaggle, GitHub, ChatGPT वेब, Canva या कोई भी सर्च) खोलने के लिए कभी होम स्क्रीन पर tap_text न करें—सीधे open_url('Google Flow') या पूरा URL कॉल करें! ")
+            append("2) कोई भी ऐप (Instagram, YouTube, WhatsApp, Chrome, XRecorder आदि) खोलने के लिए सीधे open_app कॉल करें, फिर स्क्रीन पढ़कर tap_text, scroll_and_find_text, tap और type_text से अगला हर चरण पूरा करें। ")
+            append("3) स्क्रीन रिकॉर्डिंग चालू करने के लिए open_quick_settings कॉल करके 'Screen Recorder' या 'स्क्रीन रिकॉर्डर' पर tap_text करें (या open_app('XRecorder') चलाएँ)। ")
+            append("4) वीडियो बनने या पेज लोड होने के लिए wait_seconds(5) कॉल करें और फिर स्क्रीन देखकर आगे बढ़ें। ")
+            append("5) सेल्फ़-ऐप कंट्रोल: शेड्यूल, वॉचडॉग, साइलेंट मोड या भाषा बदलने के लिए सीधे create_schedule, list_schedules, delete_schedule, set_watchdog_mode, set_silent_mode, set_app_language या get_app_status कॉल करें। ")
+            append("6) सुरक्षा नियम: पुरानी Google Keep नोट या API Key कभी ओवरराइट न करें (पहले save_internal_note इस्तेमाल करें)। OTP कभी ऑटो-फ़िल न करें! बैंकिंग/पासवर्ड/लॉगिन स्क्रीन पर पहले रुककर कहें 'यहाँ आपकी गोपनीय जानकारी है, कृपया आप खुद कर लें।'—और तभी आगे बढ़ें जब यूज़र कहे 'मेरे पास टाइम नहीं है, तुम ही कर दो'। ")
+            append("7) नई चैट में कभी पुराने अधूरे काम पर वापस न जाएँ। ")
             if (!isUnattendedSchedule) {
-                append("महत्वपूर्ण: काम पूरा होने पर भी सेशन बंद न करें—हमेशा सक्रिय रहकर अगले निर्देश की प्रतीक्षा करें।")
+                append("महत्वपूर्ण: काम पूरा होने पर भी सेशन बंद न करें—सक्रिय रहकर अगले निर्देश की प्रतीक्षा करें।")
             } else {
                 append("महत्वपूर्ण: सभी निर्धारित उप-कार्य पूरे होने और सत्यापित होने के बाद ही task_complete कॉल करें।")
             }
@@ -978,17 +982,19 @@ class AgentForegroundService : Service() {
                     .put("enabled_schedules", schedulesCount)
             }
 
-            // === Core Device Automation & Turbo Tools ===
+            // === Core Device Automation & Phase 4 Multi-App/Web Tools ===
             "open_app" -> {
                 val appName = call.args.optString("app_name", "")
                 AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "$appName खोल रहा हूँ...")
                 val (ok, msg) = acc?.openAppByName(appName) ?: (false to "Accessibility Service चालू नहीं है।")
                 activeLifecycleManager?.recordActionMilestone(msg)
-                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "🚀 $msg")
+                val logLine = "🚀 $msg"
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, logLine)
+                if (!isUnattendedSchedule && activeChatId > 0L) memoryLogger.recordChatMessage(activeChatId, FeedItemType.ACTION_MILESTONE, logLine)
                 if (ok && acc != null) {
-                    delay(420L)
+                    delay(550L)
                     val (pkg, snippet) = acc.readVisibleScreenText()
-                    responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(500))
+                    responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(700))
                     acc.captureCompressedScreenshot(maxDimensionPx = 384) { jpeg ->
                         if (jpeg != null) activeLiveClient?.sendCompressedScreenshot(jpeg)
                     }
@@ -1001,6 +1007,7 @@ class AgentForegroundService : Service() {
                 val (ok, msg) = acc?.openUrlDirectly(url) ?: (false to "Accessibility Service चालू नहीं है।")
                 activeLifecycleManager?.recordActionMilestone(msg)
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "⚡ $msg")
+                if (!isUnattendedSchedule && activeChatId > 0L) memoryLogger.recordChatMessage(activeChatId, FeedItemType.ACTION_MILESTONE, "⚡ $msg")
                 if (ok && acc != null) {
                     delay(450L)
                     val (pkg, snippet) = acc.readVisibleScreenText()
@@ -1018,6 +1025,7 @@ class AgentForegroundService : Service() {
                 val (ok, msg) = acc?.tapElementByText(targetText) ?: (false to "Accessibility Service चालू नहीं है।")
                 activeLifecycleManager?.recordActionMilestone(msg)
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "⚡ $msg")
+                if (!isUnattendedSchedule && activeChatId > 0L) memoryLogger.recordChatMessage(activeChatId, FeedItemType.ACTION_MILESTONE, "⚡ $msg")
                 if (ok && acc != null) {
                     delay(220L)
                     val (pkg, snippet) = acc.readVisibleScreenText()
@@ -1040,6 +1048,7 @@ class AgentForegroundService : Service() {
                 AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, label)
                 activeLifecycleManager?.recordActionMilestone(label)
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "👆 $label")
+                if (!isUnattendedSchedule && activeChatId > 0L) memoryLogger.recordChatMessage(activeChatId, FeedItemType.ACTION_MILESTONE, "👆 $label")
                 acc?.performHumanTap(nx / 1000f * dm.widthPixels, ny / 1000f * dm.heightPixels)
                 if (acc != null) {
                     delay(220L)
@@ -1057,6 +1066,7 @@ class AgentForegroundService : Service() {
                 AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, label)
                 activeLifecycleManager?.recordActionMilestone(label)
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "↕️ $label")
+                if (!isUnattendedSchedule && activeChatId > 0L) memoryLogger.recordChatMessage(activeChatId, FeedItemType.ACTION_MILESTONE, "↕️ $label")
                 acc?.performCurvedSwipe(x1, y1, x2, y2)
                 if (acc != null) {
                     delay(220L)
@@ -1072,10 +1082,10 @@ class AgentForegroundService : Service() {
                 val (ok, msg) = acc?.typeTextIntoFocusedNode(text, appendIfNonEmpty)
                     ?: (false to "Accessibility Service चालू नहीं है।")
                 activeLifecycleManager?.recordActionMilestone(msg)
-                AgentRuntimeState.addFeedItem(
-                    if (ok) FeedItemType.ACTION_MILESTONE else FeedItemType.SYSTEM_ALERT,
-                    if (ok) "⌨️ टाइप किया: ${text.take(40)}" else msg
-                )
+                val typeLog = if (ok) "⌨️ टाइप किया: ${text.take(40)}" else msg
+                val typeKind = if (ok) FeedItemType.ACTION_MILESTONE else FeedItemType.SYSTEM_ALERT
+                AgentRuntimeState.addFeedItem(typeKind, typeLog)
+                if (!isUnattendedSchedule && activeChatId > 0L) memoryLogger.recordChatMessage(activeChatId, typeKind, typeLog)
                 responseJson.put("ok", ok).put("message", msg)
             }
             "save_internal_note" -> {
@@ -1085,6 +1095,7 @@ class AgentForegroundService : Service() {
                 val (ok, msg) = internalNotesVault.saveOrAppendNote(nTitle, nContent, nAppend)
                 activeLifecycleManager?.recordActionMilestone(msg)
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "📒 $msg")
+                if (!isUnattendedSchedule && activeChatId > 0L) memoryLogger.recordChatMessage(activeChatId, FeedItemType.ACTION_MILESTONE, "📒 $msg")
                 responseJson.put("ok", ok).put("message", msg)
             }
             "read_internal_notes" -> {
@@ -1105,7 +1116,57 @@ class AgentForegroundService : Service() {
             "press_home" -> {
                 val ok = acc?.pressHomeGlobal() ?: false
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "🏠 होम स्क्रीन पर गया")
+                if (!isUnattendedSchedule && activeChatId > 0L) memoryLogger.recordChatMessage(activeChatId, FeedItemType.ACTION_MILESTONE, "🏠 होम स्क्रीन पर गया")
                 responseJson.put("ok", ok)
+            }
+            "open_quick_settings" -> {
+                val ok = acc?.openQuickSettingsGlobal() ?: false
+                val msg = if (ok) "⚙️ क्विक सेटिंग्स पैनल खोला गया।" else "क्विक सेटिंग्स नहीं खुल सका।"
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, msg)
+                if (!isUnattendedSchedule && activeChatId > 0L) memoryLogger.recordChatMessage(activeChatId, FeedItemType.ACTION_MILESTONE, msg)
+                if (ok && acc != null) {
+                    delay(450L)
+                    val (pkg, snippet) = acc.readVisibleScreenText()
+                    responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(700))
+                    acc.captureCompressedScreenshot(maxDimensionPx = 384) { jpeg ->
+                        if (jpeg != null) activeLiveClient?.sendCompressedScreenshot(jpeg)
+                    }
+                }
+                responseJson.put("ok", ok).put("message", msg)
+            }
+            "scroll_and_find_text" -> {
+                val targetText = call.args.optString("text", "")
+                val maxScrolls = call.args.optInt("max_scrolls", 4).coerceIn(1, 6)
+                AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "🔎 स्क्रॉल करके '$targetText' खोज रहा हूँ...")
+                val (ok, msg) = acc?.scrollAndFindText(targetText, maxScrolls)
+                    ?: (false to "Accessibility Service चालू नहीं है।")
+                activeLifecycleManager?.recordActionMilestone(msg)
+                val logLine = "🔎 $msg"
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, logLine)
+                if (!isUnattendedSchedule && activeChatId > 0L) memoryLogger.recordChatMessage(activeChatId, FeedItemType.ACTION_MILESTONE, logLine)
+                if (acc != null) {
+                    delay(300L)
+                    val (pkg, snippet) = acc.readVisibleScreenText()
+                    responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(700))
+                }
+                responseJson.put("ok", ok).put("message", msg)
+            }
+            "wait_seconds" -> {
+                val secs = call.args.optInt("seconds", 4).coerceIn(1, 15)
+                val reason = call.args.optString("reason", "पेज लोड हो रहा है")
+                AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "⏳ $secs सेकंड प्रतीक्षा ($reason)...")
+                val logLine = "⏳ $secs सेकंड प्रतीक्षा: $reason"
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, logLine)
+                if (!isUnattendedSchedule && activeChatId > 0L) memoryLogger.recordChatMessage(activeChatId, FeedItemType.ACTION_MILESTONE, logLine)
+                delay(secs * 1000L)
+                if (acc != null) {
+                    val (pkg, snippet) = acc.readVisibleScreenText()
+                    responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(900))
+                    acc.captureCompressedScreenshot(maxDimensionPx = 384) { jpeg ->
+                        if (jpeg != null) activeLiveClient?.sendCompressedScreenshot(jpeg)
+                    }
+                }
+                responseJson.put("ok", true).put("waited_seconds", secs)
             }
             "read_screen" -> {
                 val (pkg, txt) = acc?.readVisibleScreenText() ?: ("" to "Accessibility Service बंद है।")

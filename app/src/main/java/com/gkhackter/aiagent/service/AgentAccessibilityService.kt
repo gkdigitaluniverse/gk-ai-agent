@@ -229,25 +229,53 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** TURBO: Opens any web URL directly in browser in ~150ms without slow address-bar typing. */
+    /** TURBO + PHASE 4: Opens any web URL, portal name (Google Flow, Kaggle, GitHub), or Google search directly in browser. */
     fun openUrlDirectly(rawUrl: String): Pair<Boolean, String> {
         return try {
-            markAgentActionWindow(2_200L)
-            val trimmed = rawUrl.trim()
-            if (trimmed.isBlank()) return false to "खाली URL है।"
-            val normalized = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
-                trimmed
-            } else {
-                "https://$trimmed"
-            }
+            markAgentActionWindow(2_500L)
+            val normalized = resolveSmartUrl(rawUrl)
+            if (normalized.isBlank()) return false to "खाली URL है।"
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(intent)
-            true to "सीधे खोला: $normalized"
+            true to "ब्राउज़र में खोला: $normalized"
         } catch (t: Throwable) {
             false to "URL खोलने में त्रुटि: ${t.message}"
         }
+    }
+
+    /** Phase 4: Opens Android Quick Settings shade (for Screen Recorder, Wi-Fi, Torch, Bluetooth, etc.). */
+    fun openQuickSettingsGlobal(): Boolean = try {
+        markAgentActionWindow(2_000L)
+        performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+    } catch (_: Throwable) {
+        false
+    }
+
+    /** Phase 4: Scrolls down up to maxScrolls times to locate and tap a target button/text on long pages. */
+    suspend fun scrollAndFindText(query: String, maxScrolls: Int = 4): Pair<Boolean, String> {
+        val clean = query.trim()
+        if (clean.isBlank()) return false to "खाली टेक्स्ट।"
+        val firstTry = tapElementByText(clean)
+        if (firstTry.first) return firstTry
+
+        val dm = resources.displayMetrics
+        val scrolls = maxScrolls.coerceIn(1, 6)
+        for (attempt in 1..scrolls) {
+            performCurvedSwipe(
+                dm.widthPixels * 0.5f,
+                dm.heightPixels * 0.76f,
+                dm.widthPixels * 0.5f,
+                dm.heightPixels * 0.28f
+            )
+            delay(480L)
+            val hit = tapElementByText(clean)
+            if (hit.first) {
+                return true to "स्क्रॉल #$attempt के बाद '$clean' पर क्लिक किया।"
+            }
+        }
+        return false to "$scrolls बार स्क्रॉल करने के बाद भी '$clean' स्क्रीन पर नहीं मिला।"
     }
 
     /** TURBO: Instantly clicks any visible UI node matching text/contentDescription in ~50ms. */
@@ -517,14 +545,12 @@ class AgentAccessibilityService : AccessibilityService() {
             }
 
             val isProtectedNoteApp = pkg.contains("keep") || pkg.contains("note") || pkg.contains("docs") || pkg.contains("notion") || pkg.contains("obsidian")
-            if (isRealExistingData) {
-                if (!appendIfNonEmpty || isProtectedNoteApp) {
-                    AgentRuntimeState.addFeedItem(
-                        FeedItemType.SYSTEM_ALERT,
-                        "🛡️ डेटा सुरक्षा रोक: पुरानी नोट/टेक्स्ट मौजूद था — ओवरराइट रोका गया!"
-                    )
-                    return false to "डेटा सुरक्षा रोक: इस बॉक्स में पहले से यूज़र का डेटा मौजूद है (ओवरराइट सख़्त मना है)। कृपया save_internal_note टूल से Jarvis के अपने सेफ़ नोट्स में सेव करें या एक बिल्कुल नई खाली नोट बनाएँ।"
-                }
+            if (isRealExistingData && isProtectedNoteApp) {
+                AgentRuntimeState.addFeedItem(
+                    FeedItemType.SYSTEM_ALERT,
+                    "🛡️ डेटा सुरक्षा रोक: नोट ऐप में पुराना डेटा मौजूद था — ओवरराइट रोका गया!"
+                )
+                return false to "डेटा सुरक्षा रोक: इस नोट ऐप में पहले से यूज़र का डेटा मौजूद है (ओवरराइट मना है)। कृपया save_internal_note टूल इस्तेमाल करें या नई खाली नोट बनाएँ।"
             }
 
             val finalText = if (isRealExistingData && appendIfNonEmpty) {
@@ -742,20 +768,61 @@ class AgentAccessibilityService : AccessibilityService() {
         var instance: AgentAccessibilityService? = null
             private set
 
+        private val KNOWN_PORTAL_URLS = mapOf(
+            "google flow" to "https://labs.google/fx/tools/flow",
+            "flow" to "https://labs.google/fx/tools/flow",
+            "गूगल फ्लो" to "https://labs.google/fx/tools/flow",
+            "kaggle" to "https://www.kaggle.com",
+            "कैगल" to "https://www.kaggle.com",
+            "github trending" to "https://github.com/trending",
+            "github" to "https://github.com",
+            "गिटहब" to "https://github.com",
+            "chatgpt" to "https://chatgpt.com",
+            "gemini" to "https://gemini.google.com",
+            "youtube studio" to "https://studio.youtube.com",
+            "instagram" to "https://www.instagram.com",
+            "canva" to "https://www.canva.com",
+            "google labs" to "https://labs.google"
+        )
+
+        fun resolveSmartUrl(rawInput: String): String {
+            val trimmed = rawInput.trim()
+            if (trimmed.isBlank()) return ""
+            val lower = trimmed.lowercase()
+            KNOWN_PORTAL_URLS.entries.firstOrNull { lower == it.key || lower.contains(it.key) }?.let {
+                if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+                    return it.value
+                }
+            }
+            if (lower.startsWith("http://") || lower.startsWith("https://")) {
+                return trimmed
+            }
+            if (!trimmed.contains(" ") && trimmed.contains(".")) {
+                return "https://$trimmed"
+            }
+            val encoded = java.net.URLEncoder.encode(trimmed, "UTF-8")
+            return "https://www.google.com/search?q=$encoded"
+        }
+
         private val COMMON_APP_ALIASES = mapOf(
             "instagram" to "com.instagram.android",
             "insta" to "com.instagram.android",
             "इंस्टाग्राम" to "com.instagram.android",
             "youtube" to "com.google.android.youtube",
             "यूट्यूब" to "com.google.android.youtube",
+            "youtube studio" to "com.google.android.apps.youtube.creator",
+            "yt studio" to "com.google.android.apps.youtube.creator",
             "whatsapp" to "com.whatsapp",
             "व्हाट्सएप" to "com.whatsapp",
             "chrome" to "com.android.chrome",
             "क्रोम" to "com.android.chrome",
+            "browser" to "com.android.chrome",
+            "ब्राउज़र" to "com.android.chrome",
             "gemini" to "com.google.android.apps.bard",
             "जेमिनी" to "com.google.android.apps.bard",
+            "chatgpt" to "com.openai.chatgpt",
             "telegram" to "org.telegram.messenger",
-            "gmail" to "com.google.android.gm",
+            "gmail" to "com.android.gm",
             "maps" to "com.google.android.apps.maps",
             "play store" to "com.android.vending",
             "keep" to "com.google.android.keep",
@@ -763,7 +830,22 @@ class AgentAccessibilityService : AccessibilityService() {
             "keep notes" to "com.google.android.keep",
             "notes" to "com.google.android.keep",
             "नोट्स" to "com.google.android.keep",
-            "कीप" to "com.google.android.keep"
+            "कीप" to "com.google.android.keep",
+            "xrecorder" to "videoeditor.videorecorder.screenrecorder",
+            "screen recorder" to "videoeditor.videorecorder.screenrecorder",
+            "स्क्रीन रिकॉर्डर" to "videoeditor.videorecorder.screenrecorder",
+            "facebook" to "com.facebook.katana",
+            "फेसबुक" to "com.facebook.katana",
+            "canva" to "com.canva.editor",
+            "capcut" to "com.lemon.lvoverseas",
+            "vn" to "com.frontrow.vlog",
+            "inshot" to "com.camerasideas.instashot",
+            "drive" to "com.google.android.apps.docs",
+            "google drive" to "com.google.android.apps.docs",
+            "photos" to "com.google.android.apps.photos",
+            "spotify" to "com.spotify.music",
+            "linkedin" to "com.linkedin.android",
+            "snapchat" to "com.snapchat.android"
         )
     }
 }

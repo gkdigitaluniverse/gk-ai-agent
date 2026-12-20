@@ -16,13 +16,13 @@ import com.gkhackter.aiagent.agent.FeedItemType
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Phase 3 Hands-Free "OK GK" Background Wake-Word Controller:
+ * Hands-Free "जय श्री राम" (Jai Shri Ram) Background Wake-Word Controller (GK v4.3):
  * - Listens with low-power on-device SpeechRecognizer while no Live Gemini session is active.
  * - Automatically pauses during active Live sessions so FullDuplexAudioEngine has exclusive mic access.
  * - Lock-State Aware:
- *   * If device is UNLOCKED (no screen lock): immediately triggers onWakeTriggered(commandAfterWake).
+ *   * If device is UNLOCKED: immediately triggers onWakeTriggered(commandAfterWake).
  *   * If device is LOCKED: speaks a polite Hindi prompt via HumanAlertSpeaker asking the user to unlock,
- *     and registers a one-shot ACTION_USER_PRESENT receiver to start immediately upon unlock!
+ *     and registers a one-shot ACTION_USER_PRESENT receiver to start immediately upon unlock.
  */
 class WakeWordController(
     private val context: Context,
@@ -96,7 +96,7 @@ class WakeWordController(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 4)
             }
             speechRecognizer = recognizer
             recognizer.startListening(intent)
@@ -123,16 +123,16 @@ class WakeWordController(
         if (!isLocked) {
             AgentRuntimeState.addFeedItem(
                 FeedItemType.ACTION_MILESTONE,
-                "🎙️ \"OK GK\" सुना गया — तुरंत लाइव सेशन शुरू!"
+                "🙏 \"जय श्री राम\" सुना गया — GK तुरंत लाइव शुरू!"
             )
             onWakeTriggered(trailingCommand)
         } else {
             pendingCommandAfterUnlock = trailingCommand
             AgentRuntimeState.addFeedItem(
                 FeedItemType.SYSTEM_ALERT,
-                "🔒 \"OK GK\" सुना गया, लेकिन फ़ोन लॉक है — अनलॉक करते ही शुरू होगा।"
+                "🔒 \"जय श्री राम\" सुना गया, लेकिन फ़ोन लॉक है — अनलॉक करते ही GK शुरू होगा।"
             )
-            alertSpeaker.speak("जीके, फ़ोन लॉक है — कृपया पहले फ़ोन अनलॉक कर दें, मैं तुरंत काम शुरू कर दूँगा।")
+            alertSpeaker.speak("जय श्री राम। फ़ोन लॉक है — कृपया पहले फ़ोन अनलॉक कर दें, मैं तुरंत काम शुरू कर दूँगा।")
             registerUnlockReceiver()
         }
     }
@@ -147,7 +147,7 @@ class WakeWordController(
                     unregisterUnlockReceiver()
                     AgentRuntimeState.addFeedItem(
                         FeedItemType.ACTION_MILESTONE,
-                        "🔓 फ़ोन अनलॉक हुआ — \"OK GK\" कमांड तुरंत शुरू!"
+                        "🔓 फ़ोन अनलॉक हुआ — \"जय श्री राम\" कमांड तुरंत शुरू!"
                     )
                     onWakeTriggered(cmd)
                 }
@@ -186,8 +186,19 @@ class WakeWordController(
 
     companion object {
         private val WAKE_PATTERNS = listOf(
-            "ok gk", "okay gk", "ok g k", "hey gk", "hi gk", "hello gk",
-            "ओके जीके", "ओके जी के", "हे जीके", "हेलो जीके", "ओके जी.के."
+            "जय श्री राम",
+            "जय श्रीराम",
+            "जय सिया राम",
+            "जय सियाराम",
+            "जय सीताराम",
+            "jai shri ram",
+            "jai shree ram",
+            "jay shri ram",
+            "jay shree ram",
+            "jai sri ram",
+            "jay sri ram",
+            "jai siya ram",
+            "jay siya ram"
         )
 
         fun matchesWakePhrase(spokenText: String): Boolean {
@@ -197,11 +208,12 @@ class WakeWordController(
         }
 
         fun extractCommandAfterWake(spokenText: String): String {
-            val lower = spokenText.trim().lowercase()
+            val normalized = spokenText.trim().replace(Regex("\\s+"), " ")
+            val lower = normalized.lowercase()
             for (pattern in WAKE_PATTERNS) {
                 val idx = lower.indexOf(pattern)
                 if (idx >= 0) {
-                    return spokenText.substring((idx + pattern.length).coerceAtMost(spokenText.length)).trim()
+                    return normalized.substring((idx + pattern.length).coerceAtMost(normalized.length)).trim()
                 }
             }
             return ""

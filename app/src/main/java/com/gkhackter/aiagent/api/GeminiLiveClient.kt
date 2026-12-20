@@ -221,7 +221,7 @@ class GeminiLiveClient(
                 )
             )
         if (modelId.lowercase().contains("gemini-2.5")) {
-            generationConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+            generationConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 256))
         }
 
         val setup = JSONObject()
@@ -242,8 +242,8 @@ class GeminiLiveClient(
                     "automaticActivityDetection",
                     JSONObject()
                         .put("disabled", false)
-                        .put("prefixPaddingMs", 120)
-                        .put("silenceDurationMs", 180)
+                        .put("prefixPaddingMs", 200)
+                        .put("silenceDurationMs", 450)
                 )
             )
             .put(
@@ -287,7 +287,7 @@ class GeminiLiveClient(
             .put(
                 decl(
                     "open_url",
-                    "TURBO: Open any web URL directly in browser in 0.15s (e.g. https://github.com/trending or https://youtube.com/results?search_query=...). Always prefer this over manually typing URLs in Chrome.",
+                    "TURBO WEB & PORTALS: Open any website, web portal name (e.g. 'Google Flow', 'Kaggle', 'GitHub', 'ChatGPT', 'YouTube Studio'), URL, or search query directly in Chrome browser. ALWAYS call this when user asks to open any website or web tool — NEVER tap_text on Home Screen for websites!",
                     JSONObject().put("url", JSONObject().put("type", "STRING")),
                     listOf("url")
                 )
@@ -440,6 +440,34 @@ class GeminiLiveClient(
                     "Go to Android Home screen",
                     JSONObject(),
                     emptyList()
+                )
+            )
+            .put(
+                decl(
+                    "open_quick_settings",
+                    "Open Android Quick Settings shade from top of screen (use for turning on Screen Recorder, Wi-Fi, Torch, Bluetooth, etc.).",
+                    JSONObject(),
+                    emptyList()
+                )
+            )
+            .put(
+                decl(
+                    "scroll_and_find_text",
+                    "Scroll down up to max_scrolls times to find and click any button, link, or option on long screens (Instagram profile, Chrome web pages, Google Flow, Kaggle).",
+                    JSONObject()
+                        .put("text", JSONObject().put("type", "STRING"))
+                        .put("max_scrolls", JSONObject().put("type", "INTEGER")),
+                    listOf("text")
+                )
+            )
+            .put(
+                decl(
+                    "wait_seconds",
+                    "Wait 2 to 15 seconds for video generation (Google Flow), webpage loading, or heavy app screens, then automatically read the updated screen and take a fresh screenshot.",
+                    JSONObject()
+                        .put("seconds", JSONObject().put("type", "INTEGER"))
+                        .put("reason", JSONObject().put("type", "STRING")),
+                    listOf("seconds")
                 )
             )
             .put(
