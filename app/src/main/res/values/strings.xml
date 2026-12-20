@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GK AI एजेंट</string>
+    <string name="accessibility_service_label">GK AI एजेंट स्क्रीन कंट्रोल</string>
+    <string name="accessibility_service_description">बोलकर फ़ोन चलाने, सुरक्षित Gemini ऑटो-परमिशन और शेड्यूल किए गए काम पूरे करने के लिए। बैंकिंग, UPI और पासवर्ड ऐप्स स्थायी रूप से ब्लॉक हैं।</string>
+</resources>

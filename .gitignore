@@ -1,0 +1,23 @@
+# Gradle & Build outputs
+.gradle/
+build/
+app/build/
+captures/
+.cxx/
+
+# Local & IDE config
+local.properties
+.idea/
+*.iml
+.DS_Store
+
+# Secrets, API Keys & Keystores (NEVER commit to open-source repo)
+*.jks
+*.keystore
+*.p12
+*.pem
+keystore.properties
+secrets.properties
+.env
+.env.*
+google-services.json
