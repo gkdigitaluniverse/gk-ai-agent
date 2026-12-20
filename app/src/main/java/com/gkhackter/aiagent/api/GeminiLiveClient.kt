@@ -245,8 +245,8 @@ class GeminiLiveClient(
                     "automaticActivityDetection",
                     JSONObject()
                         .put("disabled", false)
-                        .put("prefixPaddingMs", 200)
-                        .put("silenceDurationMs", 300)
+                        .put("prefixPaddingMs", 120)
+                        .put("silenceDurationMs", 180)
                 )
             )
             .put(

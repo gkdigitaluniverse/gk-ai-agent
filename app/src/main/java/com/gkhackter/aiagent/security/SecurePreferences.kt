@@ -186,6 +186,10 @@ class SecurePreferences(context: Context) {
         get() = prefs.getInt(KEY_ORB_X, -1)
         set(value) = prefs.edit().putInt(KEY_ORB_X, value).apply()
 
+    var appLanguage: String
+        get() = prefs.getString(KEY_APP_LANGUAGE, "hi") ?: "hi"
+        set(value) = prefs.edit().putString(KEY_APP_LANGUAGE, if (value == "en") "en" else "hi").apply()
+
     var overlayOrbY: Int
         get() = prefs.getInt(KEY_ORB_Y, -1)
         set(value) = prefs.edit().putInt(KEY_ORB_Y, value).apply()

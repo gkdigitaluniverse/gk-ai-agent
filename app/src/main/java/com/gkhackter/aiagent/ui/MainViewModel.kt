@@ -107,6 +107,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _mode2Enabled = MutableStateFlow(prefs.mode2Enabled)
     val mode2Enabled: StateFlow<Boolean> = _mode2Enabled.asStateFlow()
 
+    private val _appLanguage = MutableStateFlow(prefs.appLanguage)
+    val appLanguage: StateFlow<String> = _appLanguage.asStateFlow()
+
     private val _blackOverlayEnabled = MutableStateFlow(prefs.blackOverlayEnabled)
     val blackOverlayEnabled: StateFlow<Boolean> = _blackOverlayEnabled.asStateFlow()
 
@@ -283,6 +286,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setMode1(enabled: Boolean) {
         prefs.mode1Enabled = enabled
         _mode1Enabled.value = enabled
+    }
+
+    fun setAppLanguage(lang: String) {
+        val norm = if (lang == "en") "en" else "hi"
+        prefs.appLanguage = norm
+        _appLanguage.value = norm
     }
 
     fun setMode2(enabled: Boolean) {

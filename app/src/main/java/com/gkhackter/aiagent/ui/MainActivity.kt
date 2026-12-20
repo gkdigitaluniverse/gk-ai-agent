@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -99,6 +100,8 @@ fun GkAiAgentRoot(
     val onboardingDone by viewModel.onboardingDone.collectAsState()
     val visualState by viewModel.visualState.collectAsState()
     val activeKeyLabel by viewModel.activeKeyLabel.collectAsState()
+    val appLanguage by viewModel.appLanguage.collectAsState()
+    val isEn = appLanguage == "en"
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner) {
@@ -141,7 +144,7 @@ fun GkAiAgentRoot(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "GK AI एजेंट",
+                            text = "GK",
                             color = TextPrimary,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 19.sp
@@ -170,6 +173,24 @@ fun GkAiAgentRoot(
                         }
                     }
                 },
+                actions = {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ElectricIndigoSoft,
+                        modifier = Modifier
+                            .padding(end = 12.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { viewModel.setAppLanguage(if (isEn) "hi" else "en") }
+                    ) {
+                        Text(
+                            text = if (isEn) "EN • हिं" else "हिं • EN",
+                            color = JarvisCyan,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = ObsidianSurface,
                     titleContentColor = TextPrimary
@@ -182,7 +203,7 @@ fun GkAiAgentRoot(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
                     icon = { Icon(Icons.Default.Home, contentDescription = "होम") },
-                    label = { Text("होम") },
+                    label = { Text(if (isEn) "Home" else "होम") },
                     colors = navItemColors,
                     modifier = Modifier.testTag("nav_home")
                 )
@@ -190,7 +211,7 @@ fun GkAiAgentRoot(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
                     icon = { Icon(Icons.Default.Schedule, contentDescription = "शेड्यूल") },
-                    label = { Text("शेड्यूल") },
+                    label = { Text(if (isEn) "Schedule" else "शेड्यूल") },
                     colors = navItemColors,
                     modifier = Modifier.testTag("nav_schedule")
                 )
@@ -201,7 +222,7 @@ fun GkAiAgentRoot(
                         viewModel.refreshPermissions()
                     },
                     icon = { Icon(Icons.Default.VerifiedUser, contentDescription = "सेटअप") },
-                    label = { Text("सेटअप") },
+                    label = { Text(if (isEn) "Setup" else "सेटअप") },
                     colors = navItemColors,
                     modifier = Modifier.testTag("nav_setup")
                 )
@@ -209,7 +230,7 @@ fun GkAiAgentRoot(
                     selected = selectedTab == 3,
                     onClick = { selectedTab = 3 },
                     icon = { Icon(Icons.Default.Settings, contentDescription = "सेटिंग्स") },
-                    label = { Text("सेटिंग्स") },
+                    label = { Text(if (isEn) "Settings" else "सेटिंग्स") },
                     colors = navItemColors,
                     modifier = Modifier.testTag("nav_settings")
                 )

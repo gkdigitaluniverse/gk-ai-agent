@@ -8,6 +8,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.graphics.drawable.GradientDrawable
@@ -69,8 +70,11 @@ class OverlayController(
     private val overlayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private var blackOverlayView: View? = null
+    private var rgbGlowView: RgbEdgeGlowView? = null
     private var orbView: JarvisOrbView? = null
     private var orbParams: WindowManager.LayoutParams? = null
+    private var directStopBtnView: TextView? = null
+    private var directStopParams: WindowManager.LayoutParams? = null
 
     private var controlPillView: LinearLayout? = null
     private var controlPillParams: WindowManager.LayoutParams? = null
@@ -143,7 +147,9 @@ class OverlayController(
             val vis = if (hidden) View.INVISIBLE else View.VISIBLE
             try {
                 blackOverlayView?.visibility = vis
+                rgbGlowView?.visibility = vis
                 orbView?.visibility = vis
+                directStopBtnView?.visibility = vis
                 captionPillView?.visibility = if (hidden) View.INVISIBLE else computeCaptionVisibility()
                 if (hidden) controlPillView?.visibility = View.INVISIBLE
             } catch (_: Throwable) {
@@ -172,8 +178,14 @@ class OverlayController(
         mainHandler.post {
             _killSwitchState.value = state
             val type = resolveOverlayType(useAccessibilityOverlay) ?: return@post
+            if (rgbGlowView == null) {
+                addRgbEdgeGlow(type)
+            }
             if (orbView == null) {
                 addJarvisOrb(type)
+            }
+            if (directStopBtnView == null) {
+                addDirectStopButton(type)
             }
             if (captionPillView == null) {
                 addCaptionPill(type)
@@ -207,9 +219,15 @@ class OverlayController(
             stateCollectorJob?.cancel()
             stateCollectorJob = null
             orbView?.stopAnimator()
+            rgbGlowView?.stopAnimator()
             removeViewSafe(controlPillView)
             removeViewSafe(captionPillView)
+            removeViewSafe(directStopBtnView)
             removeViewSafe(orbView)
+            removeViewSafe(rgbGlowView)
+            rgbGlowView = null
+            directStopBtnView = null
+            directStopParams = null
             controlPillView = null
             controlPillParams = null
             quickInputRow = null
@@ -228,6 +246,85 @@ class OverlayController(
         hideBlackOverlay()
         removeKillSwitch()
         overlayScope.cancel()
+    }
+
+    private fun addRgbEdgeGlow(overlayType: Int) {
+        val glow = RgbEdgeGlowView(context)
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        )
+        try {
+            windowManager.addView(glow, params)
+            rgbGlowView = glow
+            glow.startAnimator()
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** Direct 1-tap Red Stop (■) mini-button right next to the GK Orb so user can stop immediately over any app. */
+    private fun addDirectStopButton(overlayType: Int) {
+        val dm = context.resources.displayMetrics
+        val d = dm.density
+        val orbP = orbParams ?: return
+        val sizePx = (32 * d).toInt()
+        val orbSizePx = (56 * d).toInt()
+
+        val stopChip = TextView(context).apply {
+            text = "■"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#E11D48"))
+                setStroke((1.5f * d).toInt(), Color.WHITE)
+            }
+            setOnClickListener {
+                collapseControlPill()
+                onEmergencyStopClicked()
+            }
+        }
+        val params = WindowManager.LayoutParams(
+            sizePx,
+            sizePx,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (orbP.x + (orbSizePx - sizePx) / 2).coerceIn(0, dm.widthPixels - sizePx)
+            y = (orbP.y + orbSizePx + (4 * d).toInt()).coerceIn(0, dm.heightPixels - sizePx - (40 * d).toInt())
+        }
+        try {
+            windowManager.addView(stopChip, params)
+            directStopBtnView = stopChip
+            directStopParams = params
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun syncDirectStopPosition(orbX: Int, orbY: Int) {
+        val stopV = directStopBtnView ?: return
+        val stopP = directStopParams ?: return
+        val dm = context.resources.displayMetrics
+        val d = dm.density
+        val sizePx = (32 * d).toInt()
+        val orbSizePx = (56 * d).toInt()
+        stopP.x = (orbX + (orbSizePx - sizePx) / 2).coerceIn(0, dm.widthPixels - sizePx)
+        stopP.y = (orbY + orbSizePx + (4 * d).toInt()).coerceIn(0, dm.heightPixels - sizePx - (40 * d).toInt())
+        try {
+            windowManager.updateViewLayout(stopV, stopP)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun addJarvisOrb(overlayType: Int) {
@@ -289,6 +386,7 @@ class OverlayController(
                         params.y = (startY + dy).coerceIn((36 * d).toInt(), dm.heightPixels - orbSizePx - (84 * d).toInt())
                         try {
                             windowManager.updateViewLayout(orb, params)
+                            syncDirectStopPosition(params.x, params.y)
                         } catch (_: Throwable) {
                         }
                     }
@@ -309,7 +407,10 @@ class OverlayController(
                             addUpdateListener { anim ->
                                 params.x = anim.animatedValue as Int
                                 try {
-                                    if (orbView != null) windowManager.updateViewLayout(orb, params)
+                                    if (orbView != null) {
+                                        windowManager.updateViewLayout(orb, params)
+                                        syncDirectStopPosition(params.x, params.y)
+                                    }
                                 } catch (_: Throwable) {
                                 }
                             }
@@ -820,6 +921,79 @@ class OverlayController(
                 canvas.drawLine(cx - offset, cy - offset, cx + offset, cy + offset, slashBgPaint)
                 canvas.drawLine(cx - offset, cy - offset, cx + offset, cy + offset, slashPaint)
             }
+        }
+    }
+
+    /**
+     * Modern Siri/Gemini-inspired animated RGB edge-light border around the screen
+     * while GK is actively running. 100% non-touch-blocking.
+     */
+    private class RgbEdgeGlowView(context: Context) : View(context) {
+        private var angleDeg: Float = 0f
+        private val matrix = Matrix()
+        private val outerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+        }
+        private val innerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+        }
+        private val rect = RectF()
+
+        private val animator = ValueAnimator.ofFloat(0f, 360f).apply {
+            duration = 3200L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                angleDeg = it.animatedValue as Float
+                invalidate()
+            }
+        }
+
+        fun startAnimator() {
+            if (!animator.isStarted) animator.start()
+        }
+
+        fun stopAnimator() {
+            animator.cancel()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 4f || h <= 4f) return
+            val d = resources.displayMetrics.density
+
+            val sweep = SweepGradient(
+                w / 2f,
+                h / 2f,
+                intArrayOf(
+                    Color.parseColor("#00D4FF"),
+                    Color.parseColor("#3B82F6"),
+                    Color.parseColor("#8B5CF6"),
+                    Color.parseColor("#EC4899"),
+                    Color.parseColor("#10B981"),
+                    Color.parseColor("#00D4FF")
+                ),
+                null
+            )
+            matrix.reset()
+            matrix.setRotate(angleDeg, w / 2f, h / 2f)
+            sweep.setLocalMatrix(matrix)
+
+            // Soft wide halo edge
+            outerPaint.shader = sweep
+            outerPaint.strokeWidth = 9f * d
+            outerPaint.alpha = 95
+            rect.set(4.5f * d, 4.5f * d, w - 4.5f * d, h - 4.5f * d)
+            canvas.drawRoundRect(rect, 24f * d, 24f * d, outerPaint)
+
+            // Crisp bright inner neon rim
+            innerPaint.shader = sweep
+            innerPaint.strokeWidth = 2.6f * d
+            innerPaint.alpha = 225
+            rect.set(1.5f * d, 1.5f * d, w - 1.5f * d, h - 1.5f * d)
+            canvas.drawRoundRect(rect, 24f * d, 24f * d, innerPaint)
         }
     }
 }

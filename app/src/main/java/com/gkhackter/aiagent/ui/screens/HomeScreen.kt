@@ -132,6 +132,8 @@ fun HomeScreen(
     val queue by viewModel.taskQueue.collectAsState()
     val perms by viewModel.permissions.collectAsState()
     val apiKey by viewModel.geminiApiKey.collectAsState()
+    val appLanguage by viewModel.appLanguage.collectAsState()
+    val isEn = appLanguage == "en"
 
     var commandInput by remember { mutableStateOf("") }
     val uiScope = rememberCoroutineScope()
@@ -294,7 +296,7 @@ fun HomeScreen(
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = if (isMicMuted) "माइक चालू करें" else "माइक बंद करें",
+                                        text = if (isMicMuted) (if (isEn) "Turn Mic ON" else "माइक चालू करें") else (if (isEn) "Turn Mic OFF" else "माइक बंद करें"),
                                         color = Color.White,
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold
@@ -458,7 +460,7 @@ fun HomeScreen(
                             )
                             Spacer(modifier = Modifier.height(3.dp))
                             Text(
-                                text = if (isSessionActive) "बंद करें" else "Jarvis शुरू",
+                                text = if (isSessionActive) (if (isEn) "Stop GK" else "GK बंद करें") else (if (isEn) "Start GK" else "GK शुरू करें"),
                                 color = Color.White,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 13.sp
@@ -615,15 +617,15 @@ fun HomeScreen(
             border = BorderStroke(1.dp, ObsidianBorder)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("ऑटोमेशन मोड्स", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Text(if (isEn) "Independent Engines (AI vs 0-API Watchdog)" else "स्वतंत्र इंजन (AI और 0-API वॉचडॉग)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("मोड 1: स्क्रीन AI कंट्रोल", fontWeight = FontWeight.Bold, color = TextPrimary, fontSize = 14.sp)
-                        Text("लगातार स्क्रीन देखकर खुद अगले स्टेप्स चलाता है", fontSize = 12.sp, color = TextMuted)
+                        Text(if (isEn) "Mode 1: GK Live AI Screen Control" else "मोड 1: GK लाइव AI स्क्रीन कंट्रोल", fontWeight = FontWeight.Bold, color = TextPrimary, fontSize = 14.sp)
+                        Text(if (isEn) "Turn OFF to spend 0 API tokens while Watchdog runs alone" else "रात को 0 API खर्च के लिए इसे बंद रखकर सिर्फ़ वॉचडॉग चला सकते हैं", fontSize = 12.sp, color = TextMuted)
                     }
                     Switch(
                         checked = mode1,
@@ -646,7 +648,7 @@ fun HomeScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "⚡ Gemini परमिशन वॉचडॉग (0 API खर्च)",
+                                text = if (isEn) "⚡ Gemini Permission Watchdog (0 API Cost)" else "⚡ Gemini परमिशन वॉचडॉग (0 API खर्च)",
                                 fontWeight = FontWeight.ExtraBold,
                                 color = if (mode2) JarvisEmerald else TextPrimary,
                                 fontSize = 14.sp

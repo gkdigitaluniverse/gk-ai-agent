@@ -76,9 +76,10 @@ class FullDuplexAudioEngine(
                     }
                     val boosted = boostPcm16Gain(pcm, GAIN_MULTIPLIER)
                     AgentRuntimeState.setAudioAmplitude(computeNormalizedRms(boosted))
-                    val chunkDurationMs = ((boosted.size / 2) * 1000L / OUTPUT_SAMPLE_RATE).coerceAtLeast(20L)
-                    extendAiSpeakingWindow(chunkDurationMs + ECHO_TAIL_GUARD_MS)
+                    markAiSpeakingActive(ECHO_TAIL_GUARD_MS + 120L)
                     track.write(boosted, 0, boosted.size)
+                    // Only 180ms echo tail AFTER actual hardware write completes (never stacks to 8 seconds!)
+                    aiSpeakingUntilMs.set(System.currentTimeMillis() + ECHO_TAIL_GUARD_MS)
                 } catch (_: Throwable) {
                 }
             }
@@ -123,8 +124,7 @@ class FullDuplexAudioEngine(
     fun playPcm24k(pcmBytes: ByteArray) {
         if (!isRunning.get() || pcmBytes.isEmpty()) return
         if (AgentRuntimeState.isSilentLibraryMode.value) return
-        val chunkDurationMs = ((pcmBytes.size / 2) * 1000L / OUTPUT_SAMPLE_RATE).coerceAtLeast(20L)
-        extendAiSpeakingWindow(chunkDurationMs + ECHO_TAIL_GUARD_MS)
+        markAiSpeakingActive(ECHO_TAIL_GUARD_MS + 120L)
         playbackChannel?.trySend(pcmBytes)
     }
 
@@ -201,14 +201,12 @@ class FullDuplexAudioEngine(
         return (rms / 9000.0).toFloat().coerceIn(0f, 1f)
     }
 
-    private fun extendAiSpeakingWindow(durationWithGuardMs: Long) {
-        val now = System.currentTimeMillis()
+    private fun markAiSpeakingActive(guardMs: Long) {
+        val target = System.currentTimeMillis() + guardMs
         while (true) {
             val prev = aiSpeakingUntilMs.get()
-            val base = if (prev > now) prev else now
-            val next = base + durationWithGuardMs
-            val capped = next.coerceAtMost(now + 8_000L)
-            if (aiSpeakingUntilMs.compareAndSet(prev, capped)) break
+            if (prev >= target) break
+            if (aiSpeakingUntilMs.compareAndSet(prev, target)) break
         }
         if (!lastReportedAutoMute.getAndSet(true)) {
             onAutoMuteChanged?.invoke(true)
@@ -301,8 +299,8 @@ class FullDuplexAudioEngine(
     companion object {
         const val INPUT_SAMPLE_RATE = 16_000
         const val OUTPUT_SAMPLE_RATE = 24_000
-        const val CHUNK_50MS_BYTES = 1600
-        const val ECHO_TAIL_GUARD_MS = 500L
+        const val CHUNK_50MS_BYTES = 640
+        const val ECHO_TAIL_GUARD_MS = 180L
         const val GAIN_MULTIPLIER = 1.45f
     }
 }
