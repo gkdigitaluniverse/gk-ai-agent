@@ -632,21 +632,42 @@ fun HomeScreen(
                         colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = JarvisBlue)
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (mode2) BrandGreenSoft.copy(alpha = 0.55f) else ObsidianCardAlt,
+                    border = BorderStroke(1.dp, if (mode2) BrandGreen.copy(alpha = 0.7f) else ObsidianBorder)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("मोड 2: ऑफ़लाइन ऑटो-परमिशन", fontWeight = FontWeight.Bold, color = TextPrimary, fontSize = 14.sp)
-                        Text("बिना इंटरनेट और 0 API खर्च के Allow क्लिक", fontSize = 12.sp, color = TextMuted)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "⚡ Gemini परमिशन वॉचडॉग (0 API खर्च)",
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (mode2) JarvisEmerald else TextPrimary,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                text = if (mode2) {
+                                    "चालू • 'Permission dein' / 'Zulassen' / 'Allow' अपने-आप दबाएगा (ऑफ़लाइन)"
+                                } else {
+                                    "बंद • बिना AI और बिना पैसे के Gemini परमिशन पॉपअप के लिए ऑन करें"
+                                },
+                                fontSize = 11.5.sp,
+                                color = TextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = mode2,
+                            onCheckedChange = { viewModel.setMode2(it) },
+                            modifier = Modifier.testTag("switch_mode2"),
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = BrandGreen)
+                        )
                     }
-                    Switch(
-                        checked = mode2,
-                        onCheckedChange = { viewModel.setMode2(it) },
-                        modifier = Modifier.testTag("switch_mode2"),
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = BrandGreen)
-                    )
                 }
             }
         }

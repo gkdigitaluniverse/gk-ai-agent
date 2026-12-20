@@ -52,6 +52,7 @@ class AgentAccessibilityService : AccessibilityService() {
     private var lastScreenshotMs: Long = 0L
     @Volatile
     private var lastMode2ScanMs: Long = 0L
+    private var mode2WatchdogJob: kotlinx.coroutines.Job? = null
 
     // Layer 1 Anti-Theft Human-Tamper gesture-window tracking
     @Volatile
@@ -96,6 +97,7 @@ class AgentAccessibilityService : AccessibilityService() {
                     AgentForegroundService.sendTextCommand(this, cmd)
                 }
             )
+            startMode2WatchdogLoop()
         } catch (_: Throwable) {
         }
     }
@@ -171,6 +173,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         try {
+            mode2WatchdogJob?.cancel()
             disarmUnattendedTamperGuard()
             overlayController?.shutdown()
             alertSpeaker?.shutdown()
@@ -522,46 +525,99 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun startMode2WatchdogLoop() {
+        mode2WatchdogJob?.cancel()
+        mode2WatchdogJob = serviceScope.launch(Dispatchers.Main) {
+            while (true) {
+                delay(650L)
+                try {
+                    val prefs = safePrefs()
+                    if (!prefs.mode2Enabled) continue
+                    val root = rootInActiveWindow ?: continue
+                    val pkg = root.packageName?.toString() ?: continue
+                    if (pkg in Mode2AutoPermissionEngine.ALLOWED_GEMINI_PACKAGES) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastMode2ScanMs >= 300L) {
+                            lastMode2ScanMs = now
+                            processMode2OfflineAutoPermission(pkg, prefs)
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
     private fun processMode2OfflineAutoPermission(packageName: String, prefs: SecurePreferences) {
         val root = rootInActiveWindow ?: return
         val fullText = StringBuilder()
         collectText(root, fullText, 0)
         val warningText = fullText.toString()
-        if (!warningText.contains(Mode2AutoPermissionEngine.FLAGGED_WARNING_TEXT, ignoreCase = true)) {
-            return
-        }
+        val lowerAll = warningText.lowercase()
+        val likelyPermissionScreen = lowerAll.contains("potentially unsafe") ||
+            lowerAll.contains("permission dein") ||
+            lowerAll.contains("zulassen") ||
+            lowerAll.contains("risks ko review") ||
+            lowerAll.contains("risiken ansehen") ||
+            lowerAll.contains("command chalao")
+        if (!likelyPermissionScreen) return
 
+        val screenHeight = resources.displayMetrics.heightPixels
         val cardButtons = mutableListOf<UiNodeSnapshot>()
         val nodeById = mutableMapOf<String, AccessibilityNodeInfo>()
         var scrollArrow: UiNodeSnapshot? = null
         var counter = 0
 
+        fun findClickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            var cur: AccessibilityNodeInfo? = node
+            var hops = 0
+            while (cur != null && hops < 4) {
+                if (cur.isClickable) return cur
+                cur = cur.parent
+                hops++
+            }
+            return null
+        }
+
         fun traverse(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || depth > 24 || counter > 250) return
+            if (node == null || depth > 28 || counter > 450) return
             val rect = Rect()
             node.getBoundsInScreen(rect)
             val id = "node_${counter++}"
             val text = node.text?.toString().orEmpty()
             val desc = node.contentDescription?.toString().orEmpty()
             val cls = node.className?.toString().orEmpty()
+            val lowerDesc = desc.lowercase()
+            val lowerTxt = text.lowercase().trim()
+
+            // Detect circular scroll-to-bottom ↓ arrow button
+            val isScrollArrow = (lowerDesc.contains("scroll") && (lowerDesc.contains("bottom") || lowerDesc.contains("down"))) ||
+                lowerDesc.contains("नीचे") ||
+                lowerTxt == "↓" ||
+                (cls.contains("ImageButton", true) && rect.centerY() > screenHeight * 0.55f && rect.centerY() < screenHeight * 0.88f && rect.width() in 60..200 && rect.height() in 60..200)
+
+            val clickableTarget = if (node.isClickable) node else findClickableAncestor(node)
+            val effectivelyClickable = clickableTarget != null
+            val targetEnabled = clickableTarget?.isEnabled ?: node.isEnabled
+
             val snap = UiNodeSnapshot(
                 id = id,
                 text = text,
                 contentDescription = desc,
                 className = cls,
-                isClickable = node.isClickable,
+                isClickable = effectivelyClickable,
                 isVisibleToUser = node.isVisibleToUser,
                 top = rect.top,
                 left = rect.left,
                 right = rect.right,
-                bottom = rect.bottom
+                bottom = rect.bottom,
+                isEnabled = targetEnabled
             )
-            nodeById[id] = node
-            if (node.isClickable && node.isVisibleToUser) {
-                val lowerDesc = desc.lowercase()
-                if (lowerDesc.contains("scroll") || lowerDesc.contains("bottom") || text == "↓") {
+            if (effectivelyClickable && node.isVisibleToUser) {
+                nodeById[id] = clickableTarget!!
+                if (isScrollArrow) {
                     scrollArrow = snap
-                } else if (cls.contains("Button", ignoreCase = true) || text.isNotBlank()) {
+                } else if (text.isNotBlank() || desc.isNotBlank()) {
                     cardButtons.add(snap)
                 }
             }
@@ -574,17 +630,39 @@ class AgentAccessibilityService : AccessibilityService() {
         val decision = mode2Engine.evaluate(
             packageName = packageName,
             warningCardText = warningText,
-            cardButtons = cardButtons.takeLast(2),
-            scrollToBottomArrow = scrollArrow
+            cardButtons = cardButtons,
+            scrollToBottomArrow = scrollArrow,
+            screenHeightPx = screenHeight
         )
 
         when (decision.action) {
             Mode2ActionType.CLICK_SCROLL_TO_BOTTOM -> {
-                markAgentActionWindow(2_200L)
+                markAgentActionWindow(1_800L)
                 val target = decision.targetNodeId?.let { nodeById[it] } ?: return
-                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                val clicked = target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                if (!clicked) {
+                    val r = Rect()
+                    target.getBoundsInScreen(r)
+                    if (r.width() > 0 && r.height() > 0) performHumanTap(r.exactCenterX(), r.exactCenterY())
+                }
                 serviceScope.launch {
-                    delay(1_000L)
+                    delay(700L)
+                    try {
+                        processMode2OfflineAutoPermission(packageName, prefs)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            Mode2ActionType.AUTO_SCROLL_CARD_DOWN -> {
+                val dm = resources.displayMetrics
+                performCurvedSwipe(
+                    dm.widthPixels * 0.5f,
+                    dm.heightPixels * 0.72f,
+                    dm.widthPixels * 0.5f,
+                    dm.heightPixels * 0.32f
+                )
+                serviceScope.launch {
+                    delay(650L)
                     try {
                         processMode2OfflineAutoPermission(packageName, prefs)
                     } catch (_: Throwable) {
@@ -592,13 +670,23 @@ class AgentAccessibilityService : AccessibilityService() {
                 }
             }
             Mode2ActionType.CLICK_TOP_PERMISSION_BUTTON -> {
-                markAgentActionWindow(2_200L)
+                markAgentActionWindow(1_800L)
                 val target = decision.targetNodeId?.let { nodeById[it] } ?: return
-                if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                var ok = target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                if (!ok) {
+                    val r = Rect()
+                    target.getBoundsInScreen(r)
+                    if (r.width() > 0 && r.height() > 0) {
+                        performHumanTap(r.exactCenterX(), r.exactCenterY())
+                        ok = true
+                    }
+                }
+                if (ok) {
                     val count = prefs.incrementAutoPermissionClicks()
+                    val btnName = decision.matchedLabel.ifBlank { "Allow" }
                     AgentRuntimeState.addFeedItem(
                         FeedItemType.ACTION_MILESTONE,
-                        "⚡ मोड 2 ऑटो-परमिशन स्वीकृत (कुल: $count)"
+                        "⚡ वॉचडॉग (0 API): '$btnName' दबाया (कुल: $count)"
                     )
                 }
             }
