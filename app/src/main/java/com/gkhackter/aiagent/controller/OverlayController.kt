@@ -930,7 +930,7 @@ class OverlayController(
      */
     private class RgbEdgeGlowView(context: Context) : View(context) {
         private var angleDeg: Float = 0f
-        private val matrix = Matrix()
+        private val glowMatrix = Matrix()
         private val outerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
         }
@@ -977,9 +977,9 @@ class OverlayController(
                 ),
                 null
             )
-            matrix.reset()
-            matrix.setRotate(angleDeg, w / 2f, h / 2f)
-            sweep.setLocalMatrix(matrix)
+            glowMatrix.reset()
+            glowMatrix.setRotate(angleDeg, w / 2f, h / 2f)
+            sweep.setLocalMatrix(glowMatrix)
 
             // Soft wide halo edge
             outerPaint.shader = sweep
