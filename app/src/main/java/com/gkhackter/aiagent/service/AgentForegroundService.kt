@@ -19,18 +19,23 @@ import com.gkhackter.aiagent.agent.FeedItemType
 import com.gkhackter.aiagent.agent.JarvisVisualState
 import com.gkhackter.aiagent.agent.LiveConnectionState
 import com.gkhackter.aiagent.agent.OrchestratorHardwareBridge
+import com.gkhackter.aiagent.agent.RecurrenceCalculator
 import com.gkhackter.aiagent.api.GeminiLiveClient
 import com.gkhackter.aiagent.api.GeminiLiveListener
+import com.gkhackter.aiagent.api.GeminiPlannerClient
 import com.gkhackter.aiagent.api.LiveToolCall
 import com.gkhackter.aiagent.api.ModelFailoverManager
 import com.gkhackter.aiagent.api.SessionLifecycleManager
 import com.gkhackter.aiagent.api.SupabaseRealtimeBridge
 import com.gkhackter.aiagent.controller.FullDuplexAudioEngine
+import com.gkhackter.aiagent.controller.HumanAlertSpeaker
 import com.gkhackter.aiagent.controller.KillSwitchColorState
 import com.gkhackter.aiagent.controller.TamperGuardController
-import com.gkhackter.aiagent.api.GeminiPlannerClient
+import com.gkhackter.aiagent.controller.WakeWordController
 import com.gkhackter.aiagent.data.AgentModeType
 import com.gkhackter.aiagent.data.InternalNotesVault
+import com.gkhackter.aiagent.data.RecurrenceType
+import com.gkhackter.aiagent.data.ScheduleEntity
 import com.gkhackter.aiagent.data.TaskQueueEntity
 import com.gkhackter.aiagent.data.TaskQueueStatus
 import com.gkhackter.aiagent.security.SecurityGuardrail
@@ -46,17 +51,17 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 /**
- * 24x7 Autonomous Jarvis Foreground Service (`specialUse` type):
- * - Manual Live mode: stays continuously active until user taps Stop (NEVER ends after opening an app!),
- *   loads 3-layer persistent Room memory on start & reconnect, supports Library Silent Mode,
- *   full loudspeaker + auto-mute while AI speaks, and multi-account API key rotation.
- * - Unattended Scheduled mode: WakeBridge + 0% Black Overlay + Smart Anti-Theft Guard (Sensor + Touch
- *   tamper -> instant GLOBAL_ACTION_LOCK_SCREEN + safe pause) + 3-min HITL grace timer + FIFO Auto-Sleep.
+ * 24x7 Autonomous GK Foreground Service (v4.2 — Phase 2 + Phase 3):
+ * - Phase 2: Per-Chat isolated memory vs Global Profile memory, full Chat History persistence,
+ *   and 7 background Self-App Control tools (schedules, watchdog, silent mode, language, status).
+ * - Phase 3: Smart Autonomy + Sensitive-Data Pause-and-Ask Override (OTP strictly NEVER auto-filled),
+ *   and Hands-Free "OK GK" Background Wake-Word with lock-screen awareness.
  */
 class AgentForegroundService : Service() {
 
@@ -65,6 +70,8 @@ class AgentForegroundService : Service() {
     private var orchestrator: AgentOrchestrator? = null
     private var supabaseBridge: SupabaseRealtimeBridge? = null
     private var tamperGuard: TamperGuardController? = null
+    private var alertSpeaker: HumanAlertSpeaker? = null
+    private var wakeWordController: WakeWordController? = null
     private val internalNotesVault: InternalNotesVault by lazy { InternalNotesVault(this) }
     private val turboHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -86,6 +93,16 @@ class AgentForegroundService : Service() {
     private var activeCompletionSignal: CompletableDeferred<Pair<TaskQueueStatus, String>>? = null
     @Volatile
     private var activeQueueId: Long = 0L
+    @Volatile
+    private var activeChatId: Long = 0L
+
+    // Phase 3: Scoped 2-minute user-authorized override for non-OTP sensitive steps
+    @Volatile
+    private var sensitiveOverrideUntilMs: Long = 0L
+    @Volatile
+    private var pausedForOverridableSensitive: Boolean = false
+    @Volatile
+    private var isPausedForHumanFlag: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -93,6 +110,15 @@ class AgentForegroundService : Service() {
         val app = GkAiAgentApp.instance
         val failover = ModelFailoverManager(app.securePrefs)
         supabaseBridge = SupabaseRealtimeBridge(app.securePrefs)
+        alertSpeaker = HumanAlertSpeaker(this)
+        wakeWordController = WakeWordController(
+            context = this,
+            alertSpeaker = alertSpeaker!!,
+            onWakeTriggered = { trailingCommand ->
+                triggerWakeBridgeFullScreenIntent("OK GK सक्रिय")
+                startManualLiveSession(trailingCommand)
+            }
+        )
         tamperGuard = TamperGuardController(this) { reason ->
             handleTamperSecurityLock(reason)
         }
@@ -137,8 +163,12 @@ class AgentForegroundService : Service() {
                         LiveConnectionState.DISCONNECTED,
                         "शेड्यूल पूर्ण • फ़ोन सुरक्षित स्लीप मोड में"
                     )
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    if (app.securePrefs.wakeWordEnabled) {
+                        wakeWordController?.resumeAfterLiveSession()
+                    } else {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
                 }
 
                 override fun cleanupOverlayWithoutLocking() {
@@ -146,8 +176,12 @@ class AgentForegroundService : Service() {
                     stopActiveLiveTransport()
                     releaseCpuWakeLock()
                     AgentAccessibilityService.instance?.hideAllOverlays()
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    if (app.securePrefs.wakeWordEnabled) {
+                        wakeWordController?.resumeAfterLiveSession()
+                    } else {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
                 }
             }
         )
@@ -166,20 +200,39 @@ class AgentForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
+        val prefs = GkAiAgentApp.instance.securePrefs
 
         if (action == ACTION_EMERGENCY_STOP) {
             disarmAntiTheft()
             manualSessionJob?.cancel()
             manualSessionJob = null
+            sensitiveOverrideUntilMs = 0L
+            pausedForOverridableSensitive = false
+            isPausedForHumanFlag = false
             activeCompletionSignal?.complete(TaskQueueStatus.FAILED to "यूज़र द्वारा स्टॉप किया गया।")
             orchestrator?.emergencyStopAll(lockScreen = false)
             stopActiveLiveTransport()
             AgentAccessibilityService.instance?.hideAllOverlays()
             releaseCpuWakeLock()
-            AgentRuntimeState.setState(LiveConnectionState.DISCONNECTED, "Jarvis बंद किया गया")
+            AgentRuntimeState.setState(LiveConnectionState.DISCONNECTED, "GK बंद किया गया")
             AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "🔴 सेशन बंद कर दिया गया।")
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            if (prefs.wakeWordEnabled) {
+                wakeWordController?.resumeAfterLiveSession()
+                updateNotification("GK • 'OK GK' सुन रहा है", 0)
+            } else {
+                wakeWordController?.stop()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+            return START_NOT_STICKY
+        }
+
+        if (action == ACTION_STOP_WAKE_WORD) {
+            wakeWordController?.stop()
+            if (!AgentRuntimeState.isSessionActive.value) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
             return START_NOT_STICKY
         }
 
@@ -191,7 +244,6 @@ class AgentForegroundService : Service() {
         }
 
         if (action == ACTION_TOGGLE_SILENT_MODE) {
-            val prefs = GkAiAgentApp.instance.securePrefs
             val next = !prefs.silentLibraryMode
             prefs.silentLibraryMode = next
             AgentRuntimeState.setSilentLibraryMode(next)
@@ -210,7 +262,8 @@ class AgentForegroundService : Service() {
             return START_STICKY
         }
 
-        val notification = buildNotification("GK Jarvis सक्रिय", 0)
+        val notifTitle = if (action == ACTION_START_WAKE_WORD) "GK • 'OK GK' सुन रहा है" else "GK सक्रिय"
+        val notification = buildNotification(notifTitle, 0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,
@@ -222,6 +275,11 @@ class AgentForegroundService : Service() {
         }
 
         when (action) {
+            ACTION_START_WAKE_WORD -> {
+                if (prefs.wakeWordEnabled && !AgentRuntimeState.isSessionActive.value) {
+                    wakeWordController?.start()
+                }
+            }
             ACTION_START_MANUAL_LIVE -> {
                 val initialText = intent.getStringExtra(EXTRA_TASK_PROMPT).orEmpty()
                 startManualLiveSession(initialText)
@@ -230,9 +288,14 @@ class AgentForegroundService : Service() {
                 val text = intent.getStringExtra(EXTRA_TASK_PROMPT).orEmpty()
                 if (text.isNotBlank()) {
                     AgentRuntimeState.addFeedItem(FeedItemType.USER_TEXT, text)
+                    checkAndApplySensitiveOverride(text)
                     activeLifecycleManager?.recordUserGoal(text)
                     serviceScope.launch {
-                        GkAiAgentApp.instance.memoryLogger.appendTurnAndCompact(activeQueueId, "USER", text)
+                        val cid = GkAiAgentApp.instance.memoryLogger.ensureActiveChatSession(text)
+                        activeChatId = cid
+                        activeLifecycleManager?.updateActiveChatId(cid)
+                        GkAiAgentApp.instance.memoryLogger.recordChatMessage(cid, FeedItemType.USER_TEXT, text)
+                        GkAiAgentApp.instance.memoryLogger.appendTurnAndCompact(activeQueueId, "USER", text, cid)
                     }
                     val client = activeLiveClient
                     if (client != null && client.isReady()) {
@@ -267,8 +330,22 @@ class AgentForegroundService : Service() {
         return START_STICKY
     }
 
+    private fun checkAndApplySensitiveOverride(userText: String) {
+        if (pausedForOverridableSensitive && SecurityGuardrail.detectUserSensitiveOverride(userText)) {
+            sensitiveOverrideUntilMs = System.currentTimeMillis() + 120_000L
+            pausedForOverridableSensitive = false
+            isPausedForHumanFlag = false
+            AgentAccessibilityService.instance?.updateFloatingPill("GK • अनुमति सक्रिय", KillSwitchColorState.GREEN_ACTIVE)
+            AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "यूज़र अनुमति मिली — काम जारी")
+            AgentRuntimeState.addFeedItem(
+                FeedItemType.ACTION_MILESTONE,
+                "🔓 आपकी स्पष्ट अनुमति मिली (2 मिनट) — गोपनीय चरण आगे बढ़ा रहा हूँ (OTP अभी भी ब्लॉक है)।"
+            )
+        }
+    }
+
     override fun onTimeout(startId: Int, fgsType: Int) {
-        // Defensive Android 15+ compliance
+        wakeWordController?.stop()
         stopActiveLiveTransport()
         disarmAntiTheft()
         releaseCpuWakeLock()
@@ -278,6 +355,8 @@ class AgentForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        wakeWordController?.stop()
+        alertSpeaker?.shutdown()
         disarmAntiTheft()
         manualSessionJob?.cancel()
         supabaseBridge?.disconnect()
@@ -302,13 +381,6 @@ class AgentForegroundService : Service() {
         AgentAccessibilityService.instance?.disarmUnattendedTamperGuard()
     }
 
-    /**
-     * Smart Anti-Theft immediate response:
-     * 1. Lock screen IMMEDIATELY (lowest latency).
-     * 2. Stop live transport & disarm sensors.
-     * 3. Persist PAUSED_TAMPER_LOCK in Room DB + memory.
-     * 4. Post high-priority local alert notification.
-     */
     private fun handleTamperSecurityLock(reason: String) {
         AgentAccessibilityService.instance?.lockScreenAutoSleep()
         disarmAntiTheft()
@@ -331,7 +403,8 @@ class AgentForegroundService : Service() {
                 GkAiAgentApp.instance.memoryLogger.appendTurnAndCompact(
                     activeQueueId,
                     "SECURITY",
-                    "Anti-theft lock triggered ($reason)"
+                    "Anti-theft lock triggered ($reason)",
+                    activeChatId
                 )
             } catch (_: Throwable) {
             }
@@ -351,7 +424,7 @@ class AgentForegroundService : Service() {
         )
         val notif = NotificationCompat.Builder(this, CHANNEL_WAKE_ID)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setContentTitle("🔒 GK Jarvis सुरक्षा लॉक")
+            .setContentTitle("🔒 GK सुरक्षा लॉक")
             .setContentText("शेड्यूल के दौरान अनधिकृत छेड़छाड़ ($reason) पर फ़ोन लॉक किया गया।")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
@@ -363,13 +436,14 @@ class AgentForegroundService : Service() {
 
     private fun startManualLiveSession(initialText: String) {
         manualSessionJob?.cancel()
+        wakeWordController?.pauseForLiveSession()
         val failover = ModelFailoverManager(GkAiAgentApp.instance.securePrefs)
         manualSessionJob = serviceScope.launch {
-            acquireCpuWakeLock() // Never auto-lock during active manual session
+            acquireCpuWakeLock()
             try {
                 runLiveSession(
                     queueId = 0L,
-                    title = "लाइव Jarvis सेशन",
+                    title = "लाइव GK सेशन",
                     initialPrompt = initialText,
                     isUnattendedSchedule = false,
                     maxDurationMinutes = 720,
@@ -377,6 +451,9 @@ class AgentForegroundService : Service() {
                 )
             } finally {
                 releaseCpuWakeLock()
+                if (GkAiAgentApp.instance.securePrefs.wakeWordEnabled) {
+                    wakeWordController?.resumeAfterLiveSession()
+                }
             }
         }
     }
@@ -400,10 +477,30 @@ class AgentForegroundService : Service() {
         }
 
         activeQueueId = queueId
+        sensitiveOverrideUntilMs = 0L
+        pausedForOverridableSensitive = false
+        isPausedForHumanFlag = false
+
+        // Phase 2: Resolve Fresh New Chat vs Resumed Old Chat
+        val isFreshNewChat = if (!isUnattendedSchedule) {
+            val currentId = AgentRuntimeState.activeChatId.value
+            if (currentId <= 0L) {
+                activeChatId = app.memoryLogger.ensureActiveChatSession(initialPrompt)
+                true
+            } else {
+                activeChatId = currentId
+                val existingSession = app.database.agentDao().getChatSession(currentId)
+                existingSession?.compressedMemory.isNullOrBlank()
+            }
+        } else {
+            activeChatId = 0L
+            false
+        }
+
         val selectedModel = failover.selectLiveModel()
         AgentRuntimeState.setState(
             LiveConnectionState.CONNECTING,
-            "Jarvis से जुड़ रहा है...",
+            "GK से जुड़ रहा है...",
             model = selectedModel
         )
         AgentRuntimeState.addFeedItem(
@@ -412,24 +509,23 @@ class AgentForegroundService : Service() {
         )
 
         if (!isUnattendedSchedule) {
-            AgentAccessibilityService.instance?.showFloatingPill("Jarvis कनेक्ट हो रहा है...")
+            AgentAccessibilityService.instance?.showFloatingPill("GK कनेक्ट हो रहा है...")
         }
 
         val completionSignal = CompletableDeferred<Pair<TaskQueueStatus, String>>()
         activeCompletionSignal = completionSignal
         val userName = app.securePrefs.userDisplayName
         val systemPrompt = buildString {
-            append("आप GK Jarvis हैं—$userName के 10x अल्ट्रा-फ़ास्ट पर्सनल Android AI एजेंट। ")
+            append("आप GK हैं—$userName के 10x अल्ट्रा-फ़ास्ट पर्सनल Android AI एजेंट। ")
             append("हमेशा बहुत संक्षिप्त (4–8 शब्द) हिंदी में बोलें—लंबी बातें या अंग्रेज़ी सोच बिल्कुल न बोलें, सीधे टूल कॉल करें! ")
-            append("10x टर्बो स्पीड नियम: ")
-            append("1) किसी वेबसाइट या पेज (जैसे GitHub Trending, YouTube सर्च, न्यूज़) पर जाने के लिए धीमे एड्रेस बार टाइपिंग के बजाय सीधे open_url या तेज़ रिसर्च के लिए web_fetch कॉल करें। ")
-            append("2) स्क्रीन पर किसी बटन/लिंक पर क्लिक करने के लिए पहले tap_text कॉल करें (यह 50ms में सटीक क्लिक करता है), ज़रूरत हो तभी tap(x,y) या swipe करें। ")
-            append("3) सख़्त डेटा सुरक्षा नियम (ZERO DATA LOSS): यूज़र की किसी भी पुरानी नोट, Google Keep नोट, फ़ाइल या API Key को कभी भी एडिट, ओवरराइट या डिलीट न करें! रिसर्च, ट्रेंडिंग लिस्ट या ड्राफ़्ट हमेशा पहले save_internal_note से Jarvis के अपने सेफ़ नोट्स में सेव करें। अगर यूज़र अलग से Google Keep में कॉपी करने को कहे, तभी पहले बिल्कुल नई खाली नोट (+) बनाएँ। ")
-            append("4) ऐप खोलने के लिए open_app, स्क्रीन टेक्स्ट के लिए read_screen, और कीबोर्ड की भाषा हिंदी/इंग्लिश होने का ध्यान रखें—सर्च/टेक्स्ट के लिए सीधे type_text या open_url इस्तेमाल करें। ")
-            append("4) काम के बीच कभी रुकें नहीं—एक टूल का रिस्पॉन्स मिलते ही तुरंत अगला टूल कॉल करें जब तक पूरा काम खत्म न हो जाए। ")
-            append("5) Captcha/OTP/भुगतान दिखने पर तुरंत pause_for_human कॉल करें। ")
+            append("10x टर्बो और स्मार्ट नियम: ")
+            append("1) वेबसाइट या रिसर्च के लिए सीधे open_url या web_fetch कॉल करें। स्क्रीन क्लिक के लिए पहले tap_text कॉल करें। ")
+            append("2) सेल्फ़-ऐप कंट्रोल: जब यूज़र शेड्यूल बनाने/देखने/हटाने, वॉचडॉग ऑन/ऑफ़, साइलेंट मोड या भाषा बदलने को कहे, तो GK ऐप की स्क्रीन पर टैप न करें—सीधे create_schedule, list_schedules, delete_schedule, set_watchdog_mode, set_silent_mode, set_app_language या get_app_status टूल कॉल करें! ")
+            append("3) सामान्य ऐप (YouTube, Instagram, ChatGPT, Chrome आदि) बिना बार-बार अनुमति पूछे स्मूथली चलाएँ। ")
+            append("4) सख़्त डेटा और गोपनीयता नियम: कभी भी पुरानी Google Keep नोट या API Key ओवरराइट न करें (पहले save_internal_note इस्तेमाल करें)। OTP कभी भी ऑटो-फ़िल न करें! अगर कोई गोपनीय जानकारी (API key, पासवर्ड, लॉगिन, बैंकिंग) आए, तो पहले रुककर विनम्रता से कहें: 'यहाँ आपकी गोपनीय जानकारी है, कृपया आप खुद कर लें।' — और तभी आगे बढ़ें जब यूज़र स्पष्ट कहे 'मेरे पास टाइम नहीं है, तुम ही कर दो'। ")
+            append("5) नई चैट में कभी भी पुराने अधूरे काम पर वापस न जाएँ—सिर्फ़ इस चैट के वर्तमान काम पर ध्यान दें। ")
             if (!isUnattendedSchedule) {
-                append("महत्वपूर्ण: पूरा काम खत्म होने पर भी सेशन बंद न करें—हमेशा सक्रिय रहकर अगले निर्देश की प्रतीक्षा करें।")
+                append("महत्वपूर्ण: काम पूरा होने पर भी सेशन बंद न करें—हमेशा सक्रिय रहकर अगले निर्देश की प्रतीक्षा करें।")
             } else {
                 append("महत्वपूर्ण: सभी निर्धारित उप-कार्य पूरे होने और सत्यापित होने के बाद ही task_complete कॉल करें।")
             }
@@ -439,7 +535,6 @@ class AgentForegroundService : Service() {
         var lastToolCallMs = 0L
         var autoContinueNudges = 0
         var autoContinueJob: Job? = null
-        var isPausedForHuman = false
 
         val liveClient = GeminiLiveClient(object : GeminiLiveListener {
             override fun onSetupComplete() {
@@ -448,14 +543,14 @@ class AgentForegroundService : Service() {
                     ?: failover.selectLiveModel()
                 AgentRuntimeState.setState(
                     LiveConnectionState.CONNECTED_LISTENING,
-                    if (isUnattendedSchedule) "शेड्यूल सक्रिय: $title" else "Jarvis लाइव • सुन रहा हूँ",
+                    if (isUnattendedSchedule) "शेड्यूल सक्रिय: $title" else "GK लाइव • सुन रहा हूँ",
                     model = activeNow
                 )
                 val isFirstConnect = (activeLifecycleManager?.getResetCount() ?: 0) == 0
                 if (isFirstConnect) {
                     AgentRuntimeState.addFeedItem(
                         FeedItemType.ACTION_MILESTONE,
-                        "✅ Jarvis लाइव तैयार है ($activeNow) — बोलें या स्क्रीन पर काम दें।"
+                        "✅ GK लाइव तैयार है ($activeNow) — बोलें या स्क्रीन पर काम दें।"
                     )
                     if (initialPrompt.isNotBlank()) {
                         activeLifecycleManager?.recordUserGoal(initialPrompt)
@@ -479,7 +574,7 @@ class AgentForegroundService : Service() {
                                         )
                                         AgentRuntimeState.addFeedItem(
                                             FeedItemType.ACTION_MILESTONE,
-                                            "🧠 स्मार्ट प्लानर (Free Flash-Lite): ${steps.size} सुरक्षित चरण तैयार!"
+                                            "🧠 स्मार्ट प्लानर: ${steps.size} सुरक्षित चरण तैयार!"
                                         )
                                     }
                                 } catch (_: Throwable) {
@@ -491,11 +586,11 @@ class AgentForegroundService : Service() {
                 } else {
                     AgentRuntimeState.addFeedItem(
                         FeedItemType.ACTION_MILESTONE,
-                        "🔄 9.5m सेशन रीफ़्रेश पूरा — 3-लेयर मेमोरी से काम जारी।"
+                        "🔄 9.5m सेशन रीफ़्रेश पूरा — चैट मेमोरी से काम जारी।"
                     )
                 }
                 AgentAccessibilityService.instance?.updateFloatingPill(
-                    if (isUnattendedSchedule) title else "Jarvis • लाइव",
+                    if (isUnattendedSchedule) title else "GK • लाइव",
                     KillSwitchColorState.GREEN_ACTIVE
                 )
                 activeLifecycleManager?.onSetupComplete()
@@ -504,23 +599,22 @@ class AgentForegroundService : Service() {
             override fun onAudioOutputPcm24k(pcmBytes: ByteArray) {
                 lastActivityMs = System.currentTimeMillis()
                 if (!AgentRuntimeState.isSilentLibraryMode.value) {
-                    AgentRuntimeState.setState(LiveConnectionState.AI_SPEAKING, "Jarvis बोल रहा है...")
+                    AgentRuntimeState.setState(LiveConnectionState.AI_SPEAKING, "GK बोल रहा है...")
                 }
                 activeAudioEngine?.playPcm24k(pcmBytes)
             }
 
             override fun onTurnComplete() {
                 lastActivityMs = System.currentTimeMillis()
-                if (!isPausedForHuman && AgentRuntimeState.isSessionActive.value) {
+                if (!isPausedForHumanFlag && AgentRuntimeState.isSessionActive.value) {
                     AgentRuntimeState.setState(
                         LiveConnectionState.CONNECTED_LISTENING,
-                        if (isUnattendedSchedule) "शेड्यूल सक्रिय: $title" else "Jarvis लाइव • सुन रहा हूँ"
+                        if (isUnattendedSchedule) "शेड्यूल सक्रिय: $title" else "GK लाइव • सुन रहा हूँ"
                     )
-                    // Auto-Continue Mission Driver: if mission steps are still pending and model stopped without calling a tool, nudge it within 2s!
                     autoContinueJob?.cancel()
                     autoContinueJob = serviceScope.launch {
                         delay(2_000L)
-                        if (isPausedForHuman || completionSignal.isCompleted || !AgentRuntimeState.isSessionActive.value) return@launch
+                        if (isPausedForHumanFlag || completionSignal.isCompleted || !AgentRuntimeState.isSessionActive.value) return@launch
                         val remaining = runCatching { app.memoryLogger.countRemainingSteps(queueId) }.getOrDefault(0)
                         val idleSinceTool = System.currentTimeMillis() - lastToolCallMs
                         if (remaining > 0 && idleSinceTool >= 1_900L && autoContinueNudges < 8 && activeLiveClient?.isReady() == true) {
@@ -531,7 +625,7 @@ class AgentForegroundService : Service() {
                                 if (jpeg != null) activeLiveClient?.sendCompressedScreenshot(jpeg)
                             }
                             activeLiveClient?.sendTextInstruction(
-                                "[AUTO-CONTINUE] अभी $remaining चरण बाकी हैं। बिना रुके तुरंत अगला टूल (open_url/web_fetch/open_app/tap_text) कॉल करो! स्क्रीन: $pkg (${snippet.take(180)})"
+                                "[AUTO-CONTINUE] अभी $remaining चरण बाकी हैं। बिना रुके तुरंत अगला टूल कॉल करो! स्क्रीन: $pkg (${snippet.take(180)})"
                             )
                         }
                     }
@@ -541,9 +635,16 @@ class AgentForegroundService : Service() {
             override fun onUserTranscript(text: String) {
                 lastActivityMs = System.currentTimeMillis()
                 AgentRuntimeState.addFeedItem(FeedItemType.USER_VOICE, text)
+                checkAndApplySensitiveOverride(text)
                 activeLifecycleManager?.recordUserGoal(text)
                 serviceScope.launch {
-                    app.memoryLogger.appendTurnAndCompact(queueId, "USER", text)
+                    if (!isUnattendedSchedule) {
+                        val cid = app.memoryLogger.ensureActiveChatSession(text)
+                        activeChatId = cid
+                        activeLifecycleManager?.updateActiveChatId(cid)
+                        app.memoryLogger.recordChatMessage(cid, FeedItemType.USER_VOICE, text)
+                    }
+                    app.memoryLogger.appendTurnAndCompact(queueId, "USER", text, activeChatId)
                 }
             }
 
@@ -551,7 +652,10 @@ class AgentForegroundService : Service() {
                 lastActivityMs = System.currentTimeMillis()
                 AgentRuntimeState.addFeedItem(FeedItemType.AI_REPLY, text)
                 serviceScope.launch {
-                    app.memoryLogger.appendTurnAndCompact(queueId, "JARVIS", text)
+                    if (!isUnattendedSchedule && activeChatId > 0L) {
+                        app.memoryLogger.recordChatMessage(activeChatId, FeedItemType.AI_REPLY, text)
+                    }
+                    app.memoryLogger.appendTurnAndCompact(queueId, "GK", text, activeChatId)
                 }
             }
 
@@ -566,7 +670,7 @@ class AgentForegroundService : Service() {
                         queueId = queueId,
                         mainGoal = initialPrompt.ifBlank { title },
                         isUnattendedSchedule = isUnattendedSchedule,
-                        onPausedForHuman = { isPausedForHuman = true },
+                        onPausedForHuman = { isPausedForHumanFlag = true },
                         completionSignal = completionSignal
                     )
                 }
@@ -574,7 +678,7 @@ class AgentForegroundService : Service() {
 
             override fun onInterrupted() {
                 activeAudioEngine?.flushOutputOnBargeIn()
-                AgentRuntimeState.setState(LiveConnectionState.CONNECTED_LISTENING, "Jarvis • सुन रहा हूँ")
+                AgentRuntimeState.setState(LiveConnectionState.CONNECTED_LISTENING, "GK • सुन रहा हूँ")
             }
 
             override fun onGoAway(timeLeft: String) {
@@ -614,10 +718,10 @@ class AgentForegroundService : Service() {
                 liveClient.sendPcmAudio16k(pcm)
             },
             onAutoMuteChanged = { isAutoMuted ->
-                if (!isAutoMuted && !isPausedForHuman && AgentRuntimeState.isSessionActive.value) {
+                if (!isAutoMuted && !isPausedForHumanFlag && AgentRuntimeState.isSessionActive.value) {
                     AgentRuntimeState.setState(
                         LiveConnectionState.CONNECTED_LISTENING,
-                        if (isUnattendedSchedule) "शेड्यूल सक्रिय: $title" else "Jarvis लाइव • सुन रहा हूँ"
+                        if (isUnattendedSchedule) "शेड्यूल सक्रिय: $title" else "GK लाइव • सुन रहा हूँ"
                     )
                 }
             }
@@ -638,12 +742,12 @@ class AgentForegroundService : Service() {
                 AgentAccessibilityService.instance?.captureCompressedScreenshot(
                     maxDimensionPx = 384,
                     onSecureWindowDetected = {
-                        if (isUnattendedSchedule && !isPausedForHuman) {
-                            isPausedForHuman = true
+                        if (isUnattendedSchedule && !isPausedForHumanFlag) {
+                            isPausedForHumanFlag = true
                             AgentAccessibilityService.instance?.setKillSwitchPaused("सुरक्षित स्क्रीन (FLAG_SECURE)")
                             serviceScope.launch {
                                 delay(HITL_UNATTENDED_GRACE_MS)
-                                if (isPausedForHuman && !completionSignal.isCompleted) {
+                                if (isPausedForHumanFlag && !completionSignal.isCompleted) {
                                     completionSignal.complete(
                                         TaskQueueStatus.NEEDS_HUMAN_REVIEW to "सुरक्षित स्क्रीन (FLAG_SECURE) पर 3 मिनट बाद सुरक्षित स्किप।"
                                     )
@@ -669,39 +773,45 @@ class AgentForegroundService : Service() {
             mainGoal = initialPrompt.ifBlank { title },
             systemInstruction = systemPrompt,
             queueId = queueId,
-            allowTaskCompleteTool = isUnattendedSchedule
+            allowTaskCompleteTool = isUnattendedSchedule,
+            chatId = activeChatId,
+            freshNewChat = isFreshNewChat
         )
 
-        // Continuous screenshot + guardrail + 120s-inactivity keepalive loop (NEVER resets session!)
         val monitorJob = serviceScope.launch {
             val deadline = if (isUnattendedSchedule) {
                 System.currentTimeMillis() + maxDurationMinutes.coerceAtLeast(1) * 60_000L
             } else {
-                Long.MAX_VALUE // Manual Live sessions NEVER auto-timeout; only user Stop ends them
+                Long.MAX_VALUE
             }
 
             while (isActive && !completionSignal.isCompleted && System.currentTimeMillis() < deadline) {
                 delay(Random.nextLong(2_200L, 3_200L))
-                if (isPausedForHuman) continue
+                if (isPausedForHumanFlag) continue
 
                 val acc = AgentAccessibilityService.instance
                 if (acc != null) {
                     val (pkg, visibleText) = acc.readVisibleScreenText()
+                    val overrideActive = System.currentTimeMillis() < sensitiveOverrideUntilMs
                     val guard = SecurityGuardrail.evaluateScreenAndAction(
                         packageName = pkg,
                         visibleText = visibleText,
-                        setupCompleted = app.securePrefs.setupCompleted
+                        setupCompleted = app.securePrefs.setupCompleted,
+                        sensitiveOverrideActive = overrideActive
                     )
                     if (!guard.isAllowed) {
-                        isPausedForHuman = true
+                        isPausedForHumanFlag = true
+                        pausedForOverridableSensitive = guard.isUserOverridable
                         acc.setKillSwitchPaused(guard.reason)
                         AgentRuntimeState.setState(LiveConnectionState.PAUSED_NEEDS_HUMAN, guard.reason)
                         AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "🛑 ${guard.reason}")
+                        if (guard.isUserOverridable && !AgentRuntimeState.isSilentLibraryMode.value) {
+                            alertSpeaker?.speak("यहाँ आपकी गोपनीय जानकारी है, कृपया आप खुद कर लें।")
+                        }
                         if (isUnattendedSchedule) {
-                            // Blueprint Page 10: 3-minute HITL grace window before advancing FIFO queue
                             launch {
                                 delay(HITL_UNATTENDED_GRACE_MS)
-                                if (isPausedForHuman && !completionSignal.isCompleted) {
+                                if (isPausedForHumanFlag && !completionSignal.isCompleted) {
                                     completionSignal.complete(TaskQueueStatus.NEEDS_HUMAN_REVIEW to guard.reason)
                                 }
                             }
@@ -709,7 +819,6 @@ class AgentForegroundService : Service() {
                         continue
                     }
 
-                    // Send fresh screenshot ONLY when AI isn't actively speaking
                     if (app.securePrefs.mode1Enabled && liveClient.isReady() && !audioEngine.isAiSpeaking()) {
                         acc.captureCompressedScreenshot(maxDimensionPx = 384) { jpeg ->
                             if (jpeg != null) {
@@ -720,7 +829,6 @@ class AgentForegroundService : Service() {
                     }
                 }
 
-                // Prevent 120-second client inactivity WebSocket close (code 1008)
                 if (liveClient.isReady() && System.currentTimeMillis() - lastActivityMs > 55_000L) {
                     lastActivityMs = System.currentTimeMillis()
                     liveClient.sendTextInstruction("[keepalive]")
@@ -759,9 +867,118 @@ class AgentForegroundService : Service() {
         val acc = AgentAccessibilityService.instance
         val dm = resources.displayMetrics
         val responseJson = JSONObject()
-        val memoryLogger = GkAiAgentApp.instance.memoryLogger
+        val app = GkAiAgentApp.instance
+        val memoryLogger = app.memoryLogger
+        val dao = app.database.agentDao()
 
         when (call.name) {
+            // === Phase 2: Background Self-App Control Tools ===
+            "create_schedule" -> {
+                val sTitle = call.args.optString("title", "GK ऑटो कार्य").ifBlank { "GK ऑटो कार्य" }
+                val sPrompt = call.args.optString("prompt_text", "").trim()
+                val hour = call.args.optInt("hour", 22).coerceIn(0, 23)
+                val minute = call.args.optInt("minute", 0).coerceIn(0, 59)
+                val recRaw = call.args.optString("recurrence_type", "DAILY").uppercase()
+                val rec = runCatching { RecurrenceType.valueOf(recRaw) }.getOrDefault(RecurrenceType.DAILY)
+                val maxMins = call.args.optInt("max_duration_minutes", 60).coerceIn(5, 720)
+                if (sPrompt.isEmpty()) {
+                    responseJson.put("ok", false).put("error", "prompt_text खाली नहीं हो सकता")
+                } else {
+                    val nextTrigger = RecurrenceCalculator.computeNextTriggerEpochMs(
+                        recurrenceType = rec,
+                        hour = hour,
+                        minute = minute
+                    )
+                    val entity = ScheduleEntity(
+                        title = sTitle,
+                        promptText = sPrompt,
+                        recurrenceType = rec.name,
+                        triggerHour = hour,
+                        triggerMinute = minute,
+                        maxDurationMinutes = maxMins,
+                        isEnabled = true,
+                        nextTriggerEpochMs = nextTrigger
+                    )
+                    val newId = dao.insertSchedule(entity)
+                    ScheduleAlarmManager.scheduleAlarm(this, entity.copy(scheduleId = newId))
+                    val timeStr = String.format("%02d:%02d", hour, minute)
+                    val msg = "⏰ शेड्यूल सेट हो गया (#$newId): '$sTitle' ($timeStr, $maxMins मिनट)"
+                    AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, msg)
+                    if (activeChatId > 0L) memoryLogger.recordChatMessage(activeChatId, FeedItemType.ACTION_MILESTONE, msg)
+                    responseJson.put("ok", true).put("schedule_id", newId).put("message", msg)
+                }
+            }
+            "list_schedules" -> {
+                val all = dao.getAllSchedules()
+                val arr = JSONArray()
+                all.forEach { s ->
+                    arr.put(
+                        JSONObject()
+                            .put("schedule_id", s.scheduleId)
+                            .put("title", s.title)
+                            .put("time", String.format("%02d:%02d", s.triggerHour, s.triggerMinute))
+                            .put("recurrence", s.recurrenceType)
+                            .put("max_duration_minutes", s.maxDurationMinutes)
+                            .put("enabled", s.isEnabled)
+                    )
+                }
+                responseJson.put("ok", true).put("count", all.size).put("schedules", arr)
+            }
+            "delete_schedule" -> {
+                val sid = call.args.optLong("schedule_id", -1L)
+                if (sid <= 0L) {
+                    responseJson.put("ok", false).put("error", "सही schedule_id दें")
+                } else {
+                    ScheduleAlarmManager.cancelAlarm(this, sid)
+                    val deleted = dao.deleteScheduleById(sid)
+                    val msg = if (deleted > 0) "🗑️ शेड्यूल #$sid हटाया गया।" else "शेड्यूल #$sid नहीं मिला।"
+                    AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, msg)
+                    responseJson.put("ok", deleted > 0).put("message", msg)
+                }
+            }
+            "set_watchdog_mode" -> {
+                val enabled = call.args.optBoolean("enabled", true)
+                app.securePrefs.mode2Enabled = enabled
+                AgentRuntimeState.syncMode2(enabled)
+                val msg = if (enabled) "⚡ Gemini परमिशन वॉचडॉग (0-API) चालू किया गया।" else "⚡ Gemini परमिशन वॉचडॉग बंद किया गया।"
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, msg)
+                responseJson.put("ok", true).put("enabled", enabled).put("message", msg)
+            }
+            "set_silent_mode" -> {
+                val enabled = call.args.optBoolean("enabled", false)
+                app.securePrefs.silentLibraryMode = enabled
+                AgentRuntimeState.setSilentLibraryMode(enabled)
+                if (enabled) activeAudioEngine?.flushOutputOnBargeIn()
+                val msg = if (enabled) "🔇 लाइब्रेरी साइलेंट मोड चालू।" else "🔊 लाउडस्पीकर आवाज़ चालू।"
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, msg)
+                responseJson.put("ok", true).put("enabled", enabled).put("message", msg)
+            }
+            "set_app_language" -> {
+                val rawLang = call.args.optString("language", "hi").lowercase()
+                val norm = if (rawLang.startsWith("en")) "en" else "hi"
+                app.securePrefs.appLanguage = norm
+                AgentRuntimeState.syncLanguage(norm)
+                val msg = if (norm == "en") "🌐 App language switched to English." else "🌐 ऐप की भाषा हिंदी कर दी गई।"
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, msg)
+                responseJson.put("ok", true).put("language", norm).put("message", msg)
+            }
+            "get_app_status" -> {
+                val schedulesCount = dao.getEnabledSchedules().size
+                val keysCount = app.securePrefs.getApiKeyPool().count { it.enabled }
+                responseJson
+                    .put("ok", true)
+                    .put("active_chat_id", activeChatId)
+                    .put("active_chat_title", AgentRuntimeState.activeChatTitle.value)
+                    .put("mode1_ai_enabled", app.securePrefs.mode1Enabled)
+                    .put("mode2_watchdog_enabled", app.securePrefs.mode2Enabled)
+                    .put("silent_library_mode", app.securePrefs.silentLibraryMode)
+                    .put("wake_word_enabled", app.securePrefs.wakeWordEnabled)
+                    .put("app_language", app.securePrefs.appLanguage)
+                    .put("enabled_api_keys", keysCount)
+                    .put("enabled_schedules", schedulesCount)
+            }
+
+            // === Core Device Automation & Turbo Tools ===
             "open_app" -> {
                 val appName = call.args.optString("app_name", "")
                 AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "$appName खोल रहा हूँ...")
@@ -862,7 +1079,7 @@ class AgentForegroundService : Service() {
                 responseJson.put("ok", ok).put("message", msg)
             }
             "save_internal_note" -> {
-                val nTitle = call.args.optString("title", "Jarvis_Research")
+                val nTitle = call.args.optString("title", "GK_Research")
                 val nContent = call.args.optString("content", "")
                 val nAppend = call.args.optBoolean("append", true)
                 val (ok, msg) = internalNotesVault.saveOrAppendNote(nTitle, nContent, nAppend)
@@ -899,7 +1116,7 @@ class AgentForegroundService : Service() {
                 val value = call.args.optString("fact_value", "")
                 val cat = call.args.optString("category", "PREFERENCE")
                 memoryLogger.saveUserFact(key, value, cat, pinned = true)
-                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "🧠 स्थायी याद किया: $key")
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "🧠 प्रोफ़ाइल मेमोरी में सेव: $key")
                 responseJson.put("ok", true)
             }
             "plan_mission" -> {
@@ -937,13 +1154,15 @@ class AgentForegroundService : Service() {
                     stepSummary = summary,
                     nextAction = next,
                     savedData = data,
-                    resetCount = activeLifecycleManager?.getResetCount() ?: 0
+                    resetCount = activeLifecycleManager?.getResetCount() ?: 0,
+                    chatId = activeChatId
                 )
                 responseJson.put("ok", true)
             }
             "pause_for_human" -> {
                 val reason = call.args.optString("reason", "मानवीय सत्यापन आवश्यक")
                 onPausedForHuman()
+                pausedForOverridableSensitive = !reason.lowercase().contains("otp") && !reason.lowercase().contains("ओटीपी")
                 acc?.setKillSwitchPaused(reason)
                 AgentRuntimeState.setState(LiveConnectionState.PAUSED_NEEDS_HUMAN, reason)
                 AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "⏸️ $reason")
@@ -963,13 +1182,12 @@ class AgentForegroundService : Service() {
             "task_complete" -> {
                 val summary = call.args.optString("summary", "कार्य पूर्ण हुआ।")
                 if (!isUnattendedSchedule) {
-                    // Manual Live mode NEVER terminates on AI's task_complete!
-                    AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "✅ $summary (Jarvis अभी सक्रिय है)")
+                    AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "✅ $summary (GK अभी सक्रिय है)")
                     responseJson.put("ok", true)
                         .put("session_status", "stay_active_listening")
                         .put("note", "Keep session open and wait for the user's next instruction.")
                     activeLiveClient?.sendToolResponse(call.id, call.name, responseJson)
-                    AgentRuntimeState.setState(LiveConnectionState.CONNECTED_LISTENING, "Jarvis लाइव • सुन रहा हूँ")
+                    AgentRuntimeState.setState(LiveConnectionState.CONNECTED_LISTENING, "GK लाइव • सुन रहा हूँ")
                     return
                 }
                 val remaining = memoryLogger.countRemainingSteps(queueId)
@@ -993,11 +1211,10 @@ class AgentForegroundService : Service() {
 
         activeLiveClient?.sendToolResponse(call.id, call.name, responseJson)
         if (AgentRuntimeState.isSessionActive.value) {
-            AgentRuntimeState.setState(LiveConnectionState.CONNECTED_LISTENING, "Jarvis लाइव • सुन रहा हूँ")
+            AgentRuntimeState.setState(LiveConnectionState.CONNECTED_LISTENING, "GK लाइव • सुन रहा हूँ")
         }
     }
 
-    /** Ultra-fast background HTML-to-text fetcher so research tasks run 10x faster than manual browser scrolling. */
     private fun fetchUrlCleanText(url: String): Pair<Boolean, String> {
         return try {
             val req = Request.Builder()
@@ -1070,7 +1287,7 @@ class AgentForegroundService : Service() {
 
         val builder = NotificationCompat.Builder(this, CHANNEL_WAKE_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("GK Jarvis कार्य प्रारंभ")
+            .setContentTitle("GK कार्य प्रारंभ")
             .setContentText(taskTitle)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
@@ -1104,7 +1321,7 @@ class AgentForegroundService : Service() {
         val contentText = if (queuedCount > 0) {
             "प्रतीक्षा सूची में $queuedCount और कार्य"
         } else {
-            "24×7 स्वायत्त Jarvis मोड सक्रिय"
+            "24×7 स्वायत्त GK मोड सक्रिय"
         }
         return NotificationCompat.Builder(this, CHANNEL_SERVICE_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
@@ -1121,7 +1338,7 @@ class AgentForegroundService : Service() {
         nm.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_SERVICE_ID,
-                "GK Jarvis 24x7 सेवा",
+                "GK 24x7 सेवा",
                 NotificationManager.IMPORTANCE_LOW
             )
         )
@@ -1148,12 +1365,35 @@ class AgentForegroundService : Service() {
         const val ACTION_TOGGLE_SILENT_MODE = "com.gkhackter.aiagent.ACTION_TOGGLE_SILENT_MODE"
         const val ACTION_ENQUEUE_SCHEDULE = "com.gkhackter.aiagent.ACTION_ENQUEUE_SCHEDULE"
         const val ACTION_EMERGENCY_STOP = "com.gkhackter.aiagent.ACTION_EMERGENCY_STOP"
+        const val ACTION_START_WAKE_WORD = "com.gkhackter.aiagent.ACTION_START_WAKE_WORD"
+        const val ACTION_STOP_WAKE_WORD = "com.gkhackter.aiagent.ACTION_STOP_WAKE_WORD"
 
         const val EXTRA_TASK_TITLE = "extra_task_title"
         const val EXTRA_TASK_PROMPT = "extra_task_prompt"
         const val EXTRA_MAX_MINUTES = "extra_max_minutes"
         const val EXTRA_SCHEDULE_ID = "extra_schedule_id"
         const val EXTRA_MODE_TYPE = "extra_mode_type"
+
+        fun startWakeWord(context: Context) {
+            val intent = Intent(context, AgentForegroundService::class.java).apply {
+                action = ACTION_START_WAKE_WORD
+            }
+            try {
+                context.startForegroundService(intent)
+            } catch (_: Throwable) {
+                context.startService(intent)
+            }
+        }
+
+        fun stopWakeWord(context: Context) {
+            val intent = Intent(context, AgentForegroundService::class.java).apply {
+                action = ACTION_STOP_WAKE_WORD
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Throwable) {
+            }
+        }
 
         fun startManualLive(context: Context, initialPrompt: String = "") {
             val intent = Intent(context, AgentForegroundService::class.java).apply {

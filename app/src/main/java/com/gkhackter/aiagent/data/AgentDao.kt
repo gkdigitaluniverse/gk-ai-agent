@@ -15,6 +15,9 @@ interface AgentDao {
     @Query("SELECT * FROM schedules ORDER BY nextTriggerEpochMs ASC")
     fun observeSchedules(): Flow<List<ScheduleEntity>>
 
+    @Query("SELECT * FROM schedules ORDER BY nextTriggerEpochMs ASC")
+    suspend fun getAllSchedules(): List<ScheduleEntity>
+
     @Query("SELECT * FROM schedules WHERE isEnabled = 1 ORDER BY nextTriggerEpochMs ASC")
     suspend fun getEnabledSchedules(): List<ScheduleEntity>
 
@@ -29,6 +32,9 @@ interface AgentDao {
 
     @Delete
     suspend fun deleteSchedule(schedule: ScheduleEntity)
+
+    @Query("DELETE FROM schedules WHERE scheduleId = :id")
+    suspend fun deleteScheduleById(id: Long): Int
 
     // Non-Preemptive FIFO Task Queue
     @Query("SELECT * FROM task_queue ORDER BY enqueuedAtMs ASC")
@@ -68,7 +74,7 @@ interface AgentDao {
     @Query("DELETE FROM agent_memory")
     suspend fun clearAllMemory()
 
-    // Layer 1: Persistent User Facts
+    // Layer 1: Persistent User Profile Facts
     @Query("SELECT * FROM user_memory_facts ORDER BY isPinned DESC, updatedAtMs DESC")
     fun observeAllFacts(): Flow<List<UserMemoryFactEntity>>
 
@@ -121,4 +127,41 @@ interface AgentDao {
 
     @Query("DELETE FROM session_summaries")
     suspend fun clearAllSessionSummaries()
+
+    // Phase 2: Gemini-Style Chat Sessions & Per-Chat Transcripts
+    @Query("SELECT * FROM chat_sessions ORDER BY updatedAtMs DESC")
+    fun observeChatSessions(): Flow<List<ChatSessionEntity>>
+
+    @Query("SELECT * FROM chat_sessions ORDER BY updatedAtMs DESC")
+    suspend fun getAllChatSessions(): List<ChatSessionEntity>
+
+    @Query("SELECT * FROM chat_sessions WHERE chatId = :chatId LIMIT 1")
+    suspend fun getChatSession(chatId: Long): ChatSessionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertChatSession(session: ChatSessionEntity): Long
+
+    @Update
+    suspend fun updateChatSession(session: ChatSessionEntity)
+
+    @Query("UPDATE chat_sessions SET title = :title, updatedAtMs = :updatedAtMs WHERE chatId = :chatId")
+    suspend fun updateChatTitle(chatId: Long, title: String, updatedAtMs: Long)
+
+    @Query("UPDATE chat_sessions SET compressedMemory = :compressedMemory, updatedAtMs = :updatedAtMs WHERE chatId = :chatId")
+    suspend fun updateChatCompressedMemory(chatId: Long, compressedMemory: String, updatedAtMs: Long)
+
+    @Query("DELETE FROM chat_sessions WHERE chatId = :chatId")
+    suspend fun deleteChatSession(chatId: Long)
+
+    @Query("DELETE FROM chat_sessions")
+    suspend fun clearAllChatSessions()
+
+    @Query("SELECT * FROM chat_messages WHERE chatId = :chatId ORDER BY createdAtMs ASC, messageId ASC")
+    fun observeMessagesForChat(chatId: Long): Flow<List<ChatMessageEntity>>
+
+    @Query("SELECT * FROM chat_messages WHERE chatId = :chatId ORDER BY createdAtMs ASC, messageId ASC")
+    suspend fun getMessagesForChat(chatId: Long): List<ChatMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertChatMessage(message: ChatMessageEntity): Long
 }

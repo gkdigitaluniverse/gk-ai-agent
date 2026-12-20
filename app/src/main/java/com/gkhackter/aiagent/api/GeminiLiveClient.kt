@@ -34,13 +34,11 @@ interface GeminiLiveListener {
 }
 
 /**
- * Official Gemini Live API BidiGenerateContent WebSocket client (Jarvis v3.0):
- * - Supports prebuilt Jarvis voice selection (Charon, Fenrir, Puck, Aoede, Kore) via speechConfig.
- * - Exposes `task_complete` ONLY in unattended scheduled mode so manual live sessions NEVER close
- *   prematurely after a single step like opening an app.
- * - Supports 3-layer persistent memory tools (`remember_fact`, `plan_mission`, `update_mission_step`, `update_memory`).
- * - Handles BOTH text AND binary UTF-8 WebSocket frames and model-specific realtimeInput fields.
- * - Keeps contextWindowCompression OFF (prevents known 1011 audio+video disconnect bug).
+ * Official Gemini Live API BidiGenerateContent WebSocket client (GK v4.2):
+ * - Supports prebuilt voice selection (Charon, Fenrir, Puck, Aoede, Kore) via speechConfig.
+ * - Includes Phase 2 Background Self-App Control Tools (`create_schedule`, `list_schedules`,
+ *   `delete_schedule`, `set_watchdog_mode`, `set_silent_mode`, `set_app_language`, `get_app_status`).
+ * - Supports millisecond VAD (`120ms/180ms`), `thinkingBudget = 0`, and split memory tools.
  */
 class GeminiLiveClient(
     private val listener: GeminiLiveListener
@@ -223,7 +221,6 @@ class GeminiLiveClient(
                 )
             )
         if (modelId.lowercase().contains("gemini-2.5")) {
-            // Disable slow chain-of-thought latency for 10x faster real-time automation
             generationConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
         }
 
@@ -259,7 +256,6 @@ class GeminiLiveClient(
         if (!resumptionHandle.isNullOrBlank()) {
             setup.put("sessionResumption", JSONObject().put("handle", resumptionHandle))
         }
-        // contextWindowCompression intentionally omitted (OFF) to avoid known 1011 bug
         return JSONObject().put("setup", setup)
     }
 
@@ -283,7 +279,7 @@ class GeminiLiveClient(
             .put(
                 decl(
                     "open_app",
-                    "Launch an installed Android app by display name (e.g. Chrome, YouTube, WhatsApp, Gemini) or package name",
+                    "Launch an installed Android app by display name (e.g. Chrome, YouTube, Instagram, ChatGPT, WhatsApp, Gemini) or package name",
                     JSONObject().put("app_name", JSONObject().put("type", "STRING")),
                     listOf("app_name")
                 )
@@ -309,7 +305,7 @@ class GeminiLiveClient(
             .put(
                 decl(
                     "web_fetch",
-                    "TURBO 10X RESEARCH: Fetch and extract clean readable text directly from any public web URL (e.g. https://github.com/trending, news, docs) in 0.3 seconds without slow manual scrolling.",
+                    "TURBO 10X RESEARCH: Fetch and extract clean readable text directly from any public web URL in 0.3 seconds without slow manual scrolling.",
                     JSONObject().put("url", JSONObject().put("type", "STRING")),
                     listOf("url")
                 )
@@ -341,7 +337,7 @@ class GeminiLiveClient(
             .put(
                 decl(
                     "type_text",
-                    "SAFETY LOCK: Type text ONLY into an EMPTY/NEW non-password input box (e.g. search bar or blank new note). NEVER overwrites existing user notes or API keys! For saving research/notes/drafts, ALWAYS call save_internal_note FIRST.",
+                    "SAFETY LOCK: Type text ONLY into an EMPTY/NEW non-password input box. NEVER overwrites existing user notes or API keys! For saving research/notes/drafts, ALWAYS call save_internal_note FIRST.",
                     JSONObject()
                         .put("text", JSONObject().put("type", "STRING"))
                         .put("append_if_non_empty", JSONObject().put("type", "BOOLEAN")),
@@ -351,7 +347,7 @@ class GeminiLiveClient(
             .put(
                 decl(
                     "save_internal_note",
-                    "PRIMARY SAFE NOTES: Save or append research, trending lists, hooks, or reports safely inside GK Jarvis's own built-in Notes Vault (ZERO risk of overwriting user's Google Keep notes or API keys!).",
+                    "PRIMARY SAFE NOTES: Save or append research, trending lists, hooks, or reports safely inside GK's own built-in Notes Vault.",
                     JSONObject()
                         .put("title", JSONObject().put("type", "STRING"))
                         .put("content", JSONObject().put("type", "STRING"))
@@ -362,8 +358,71 @@ class GeminiLiveClient(
             .put(
                 decl(
                     "read_internal_notes",
-                    "List all saved notes in GK Jarvis's own built-in Notes Vault, or read a specific note by title.",
+                    "List all saved notes in GK's built-in Notes Vault, or read a specific note by title.",
                     JSONObject().put("title", JSONObject().put("type", "STRING")),
+                    emptyList()
+                )
+            )
+            // Phase 2: Background Self-App Control Tools (NO screen tapping needed!)
+            .put(
+                decl(
+                    "create_schedule",
+                    "SELF-APP CONTROL: Create and arm a scheduled task directly inside GK app in background (e.g., 'Schedule YouTube research at 22:30 for 60 minutes'). Never tap GK app screens to create schedules!",
+                    JSONObject()
+                        .put("title", JSONObject().put("type", "STRING"))
+                        .put("prompt_text", JSONObject().put("type", "STRING"))
+                        .put("hour", JSONObject().put("type", "INTEGER"))
+                        .put("minute", JSONObject().put("type", "INTEGER"))
+                        .put("recurrence_type", JSONObject().put("type", "STRING"))
+                        .put("max_duration_minutes", JSONObject().put("type", "INTEGER")),
+                    listOf("title", "prompt_text", "hour", "minute")
+                )
+            )
+            .put(
+                decl(
+                    "list_schedules",
+                    "SELF-APP CONTROL: List all active and paused schedules saved inside GK app.",
+                    JSONObject(),
+                    emptyList()
+                )
+            )
+            .put(
+                decl(
+                    "delete_schedule",
+                    "SELF-APP CONTROL: Cancel and delete a schedule inside GK app by its schedule_id.",
+                    JSONObject().put("schedule_id", JSONObject().put("type", "INTEGER")),
+                    listOf("schedule_id")
+                )
+            )
+            .put(
+                decl(
+                    "set_watchdog_mode",
+                    "SELF-APP CONTROL: Turn GK's offline 0-API Gemini Permission Watchdog (Mode 2) ON or OFF directly in background.",
+                    JSONObject().put("enabled", JSONObject().put("type", "BOOLEAN")),
+                    listOf("enabled")
+                )
+            )
+            .put(
+                decl(
+                    "set_silent_mode",
+                    "SELF-APP CONTROL: Turn GK's Library Silent Mode ON (text captions only) or OFF (loudspeaker voice) directly in background.",
+                    JSONObject().put("enabled", JSONObject().put("type", "BOOLEAN")),
+                    listOf("enabled")
+                )
+            )
+            .put(
+                decl(
+                    "set_app_language",
+                    "SELF-APP CONTROL: Switch GK app UI language directly between Hindi ('hi') and English ('en').",
+                    JSONObject().put("language", JSONObject().put("type", "STRING")),
+                    listOf("language")
+                )
+            )
+            .put(
+                decl(
+                    "get_app_status",
+                    "SELF-APP CONTROL: Inspect GK app's internal status (active chat, Mode 1/2, silent mode, wake-word, language, API key pool count, schedules count).",
+                    JSONObject(),
                     emptyList()
                 )
             )
@@ -394,7 +453,7 @@ class GeminiLiveClient(
             .put(
                 decl(
                     "remember_fact",
-                    "Save a permanent user fact, preference, or project detail into long-term Room memory across all future sessions",
+                    "Save a permanent User Profile fact, preference, or project detail into global profile memory across all future chats",
                     JSONObject()
                         .put("fact_key", JSONObject().put("type", "STRING"))
                         .put("fact_value", JSONObject().put("type", "STRING"))
@@ -426,7 +485,7 @@ class GeminiLiveClient(
             .put(
                 decl(
                     "update_memory",
-                    "Save milestone to local Room DB and memory.txt",
+                    "Save milestone to current chat compressed memory and local Room DB",
                     JSONObject()
                         .put("step_summary", JSONObject().put("type", "STRING"))
                         .put("next_action", JSONObject().put("type", "STRING"))
@@ -437,7 +496,7 @@ class GeminiLiveClient(
             .put(
                 decl(
                     "pause_for_human",
-                    "Safely pause and alert user by custom name when Captcha, OTP, or sensitive prompt appears",
+                    "Safely pause and alert user when OTP, Captcha, or sensitive private data appears. For non-OTP sensitive data, politely tell user 'यहाँ आपकी गोपनीय जानकारी है, कृपया आप खुद कर लें' and wait for explicit override.",
                     JSONObject().put("reason", JSONObject().put("type", "STRING")),
                     listOf("reason")
                 )

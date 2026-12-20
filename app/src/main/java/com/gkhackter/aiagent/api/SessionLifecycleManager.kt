@@ -12,12 +12,11 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 5-Step Zero-Amnesia Auto-Resume Lifecycle Manager (Jarvis v3.0):
- * - Injects 3-Layer Persistent Memory (User Facts + Active Mission Checklist + Rolling Summary)
- *   on BOTH brand-new sessions (resetCount == 0) AND reconnects (resetCount > 0) so the agent NEVER forgets!
+ * 5-Step Zero-Amnesia Auto-Resume Lifecycle Manager (GK v4.1):
+ * - Injects Split Memory:
+ *   * Fresh New Chat -> ONLY User Profile Memory (never hijacks back to old tasks!).
+ *   * Resumed Old Chat / 9.5m Reconnect -> User Profile Memory + THAT chat's compressed memory!
  * - Integrates Multi-Account ApiKeyPoolManager: auto-rotates to the next subscription key on 429/401/403.
- * - Tracks exact currentModelId & currentKeyId so errors penalize the right model/key.
- * - Preserves Jarvis voice selection & allowTaskCompleteTool mode across proactive 9m30s / GoAway resets.
  */
 class SessionLifecycleManager(
     private val scope: CoroutineScope,
@@ -40,6 +39,10 @@ class SessionLifecycleManager(
     @Volatile
     private var activeQueueId: Long = 0L
     @Volatile
+    private var activeChatId: Long = 0L
+    @Volatile
+    private var isFreshNewChat: Boolean = false
+    @Volatile
     private var allowTaskComplete: Boolean = false
     @Volatile
     private var currentModelId: String = ""
@@ -57,10 +60,14 @@ class SessionLifecycleManager(
         mainGoal: String,
         systemInstruction: String,
         queueId: Long = 0L,
-        allowTaskCompleteTool: Boolean = false
+        allowTaskCompleteTool: Boolean = false,
+        chatId: Long = 0L,
+        freshNewChat: Boolean = false
     ) {
         activeGoal = mainGoal
         activeQueueId = queueId
+        activeChatId = chatId
+        isFreshNewChat = freshNewChat
         allowTaskComplete = allowTaskCompleteTool
         lastAction = "नया सत्र प्रारंभ"
         resetCount = 0
@@ -69,6 +76,10 @@ class SessionLifecycleManager(
         isReconnecting.set(false)
         openConnection(systemInstruction, useResumptionHandle = false)
         scheduleProactiveReset(systemInstruction)
+    }
+
+    fun updateActiveChatId(chatId: Long) {
+        activeChatId = chatId
     }
 
     fun recordUserGoal(goalText: String) {
@@ -97,14 +108,16 @@ class SessionLifecycleManager(
         isReconnecting.set(false)
         keyPool.markKeySuccess(currentKeyId)
 
-        // Inject 3-Layer Persistent Memory on BOTH brand-new sessions AND reconnects!
+        // Inject Split Memory: Profile-only for fresh New Chat; Profile + Chat Memory for resumed chat / reconnect!
         scope.launch(Dispatchers.IO) {
             val bootstrap = try {
                 memoryLogger.buildContextBootstrapBlock(
                     queueId = activeQueueId,
                     isReconnect = resetCount > 0,
                     activeGoal = activeGoal,
-                    lastAction = lastAction
+                    lastAction = lastAction,
+                    chatId = activeChatId,
+                    isFreshNewChat = isFreshNewChat
                 )
             } catch (_: Throwable) {
                 ""
@@ -149,7 +162,7 @@ class SessionLifecycleManager(
 
         consecutiveErrors += 1
         val backoffMs = when {
-            code == 429 || code == 401 || code == 403 -> 1_200L // Fast failover to next account key
+            code == 429 || code == 401 || code == 403 -> 1_200L
             consecutiveErrors <= 1 -> 2_000L
             consecutiveErrors == 2 -> 4_000L
             else -> 8_000L
@@ -239,7 +252,6 @@ class SessionLifecycleManager(
     }
 
     companion object {
-        // 9 minutes 30 seconds proactive reset (safely below 10-minute WebSocket limit)
         const val PROACTIVE_RESET_MS = 9 * 60 * 1000L + 30 * 1000L
     }
 }

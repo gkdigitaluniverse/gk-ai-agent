@@ -18,8 +18,8 @@ data class ApiKeyEntry(
 
 /**
  * Stores encrypted API key pool (3+ subscription accounts), Jarvis voice & silent mode,
- * Smart Anti-Theft Guard settings, Supabase bridge settings, custom alert name,
- * overlay coordinates, onboarding state, and editable model failover lists.
+ * Smart Anti-Theft Guard settings, OK GK Wake-Word toggle, Supabase bridge settings,
+ * custom alert name, overlay coordinates, language, onboarding state, and model failover lists.
  */
 class SecurePreferences(context: Context) {
 
@@ -42,10 +42,6 @@ class SecurePreferences(context: Context) {
         }
     }
 
-    /**
-     * Primary API key accessor. Automatically stays synced with the first enabled entry
-     * in the multi-account API Key Pool for full backward compatibility.
-     */
     var geminiApiKey: String
         get() {
             val legacy = prefs.getString(KEY_GEMINI_API, "")?.trim() ?: ""
@@ -90,7 +86,6 @@ class SecurePreferences(context: Context) {
                     )
                 }
             } catch (_: Throwable) {
-                // Fall back to legacy single key below
             }
         }
         if (parsed.isEmpty()) {
@@ -166,6 +161,10 @@ class SecurePreferences(context: Context) {
     var silentLibraryMode: Boolean
         get() = prefs.getBoolean(KEY_SILENT_LIBRARY_MODE, false)
         set(value) = prefs.edit().putBoolean(KEY_SILENT_LIBRARY_MODE, value).apply()
+
+    var wakeWordEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WAKE_WORD_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_WAKE_WORD_ENABLED, value).apply()
 
     var antiTheftEnabled: Boolean
         get() = prefs.getBoolean(KEY_ANTI_THEFT_ENABLED, true)
@@ -256,6 +255,7 @@ class SecurePreferences(context: Context) {
 
     companion object {
         private const val KEY_APP_LANGUAGE = "app_language"
+        private const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
         private const val PREFS_FILE_NAME = "gk_ai_agent_secure_prefs"
         private const val KEY_GEMINI_API = "gemini_api_key"
         private const val KEY_API_KEY_POOL = "gemini_api_key_pool_json"

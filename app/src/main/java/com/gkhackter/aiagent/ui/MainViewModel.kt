@@ -22,6 +22,7 @@ import com.gkhackter.aiagent.api.ApiKeyStatusSnapshot
 import com.gkhackter.aiagent.api.GeminiPlannerClient
 import com.gkhackter.aiagent.api.ModelFailoverManager
 import com.gkhackter.aiagent.api.SupabaseRealtimeBridge
+import com.gkhackter.aiagent.data.ChatSessionEntity
 import com.gkhackter.aiagent.data.RecurrenceType
 import com.gkhackter.aiagent.data.ScheduleEntity
 import com.gkhackter.aiagent.data.TaskQueueEntity
@@ -33,6 +34,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -71,7 +73,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val plannerClient = GeminiPlannerClient(failover, keyPool)
     private val supabaseBridge = SupabaseRealtimeBridge(prefs)
 
-    // Live reactive Jarvis runtime state
+    // Live reactive runtime state
     val connectionState: StateFlow<LiveConnectionState> = AgentRuntimeState.connectionState
     val visualState: StateFlow<JarvisVisualState> = AgentRuntimeState.visualState
     val statusBanner: StateFlow<String> = AgentRuntimeState.statusBanner
@@ -90,6 +92,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val missionSteps: StateFlow<List<MissionStepUi>> = AgentRuntimeState.missionSteps
     val liveFeed: StateFlow<List<AgentFeedItem>> = AgentRuntimeState.feed
 
+    // Phase 2: Gemini-style Chat History
+    val activeChatId: StateFlow<Long> = AgentRuntimeState.activeChatId
+    val activeChatTitle: StateFlow<String> = AgentRuntimeState.activeChatTitle
+    val chatSessions: StateFlow<List<ChatSessionEntity>> = dao.observeChatSessions()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val schedules: StateFlow<List<ScheduleEntity>> = dao.observeSchedules()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -106,6 +114,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _mode2Enabled = MutableStateFlow(prefs.mode2Enabled)
     val mode2Enabled: StateFlow<Boolean> = _mode2Enabled.asStateFlow()
+
+    private val _wakeWordEnabled = MutableStateFlow(prefs.wakeWordEnabled)
+    val wakeWordEnabled: StateFlow<Boolean> = _wakeWordEnabled.asStateFlow()
 
     private val _appLanguage = MutableStateFlow(prefs.appLanguage)
     val appLanguage: StateFlow<String> = _appLanguage.asStateFlow()
@@ -154,6 +165,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshPermissions()
+        // Keep UI synced when GK AI uses background self-app control tools
+        viewModelScope.launch {
+            AgentRuntimeState.mode2Sync.collectLatest { enabled ->
+                _mode2Enabled.value = prefs.mode2Enabled
+            }
+        }
+        viewModelScope.launch {
+            AgentRuntimeState.languageSync.collectLatest {
+                _appLanguage.value = prefs.appLanguage
+            }
+        }
+    }
+
+    // Phase 2: Start Fresh New Chat (Profile Memory ONLY — never pulls old chat tasks!)
+    fun startNewChat() {
+        if (isSessionActive.value) {
+            emergencyStopAll()
+        }
+        app.memoryLogger.resetToFreshNewChat()
+    }
+
+    // Phase 2: Open & Resume an existing past chat from Chat History
+    fun openChatSession(chatId: Long) {
+        if (isSessionActive.value) {
+            emergencyStopAll()
+        }
+        viewModelScope.launch {
+            app.memoryLogger.openExistingChat(chatId)
+        }
+    }
+
+    fun deleteChatSession(chatId: Long) {
+        viewModelScope.launch {
+            app.memoryLogger.deleteChat(chatId)
+        }
+    }
+
+    // Phase 3: Toggle Hands-Free "OK GK" Background Wake-Word
+    fun setWakeWordEnabled(enabled: Boolean) {
+        prefs.wakeWordEnabled = enabled
+        _wakeWordEnabled.value = enabled
+        runCatching {
+            if (enabled) {
+                AgentForegroundService.startWakeWord(getApplication())
+            } else {
+                AgentForegroundService.stopWakeWord(getApplication())
+            }
+        }
     }
 
     fun refreshPermissions() {
@@ -207,7 +266,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _onboardingDone.value = true
     }
 
-    /** Returns true if a new live session was started (caller can auto-minimize to Home). */
     fun startOrStopManualLive(): Boolean {
         if (isSessionActive.value) {
             emergencyStopAll()
@@ -256,7 +314,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefs.silentLibraryMode = enabled
         AgentRuntimeState.setSilentLibraryMode(enabled)
         if (isSessionActive.value) {
-            // Sync active service immediately if needed
             AgentRuntimeState.addFeedItem(
                 FeedItemType.SYSTEM_ALERT,
                 if (enabled) "🔇 लाइब्रेरी साइलेंट मोड चालू — लाइव जवाब स्क्रीन पर दिखेंगे।" else "🔊 आवाज़ फिर से चालू।"
@@ -292,11 +349,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val norm = if (lang == "en") "en" else "hi"
         prefs.appLanguage = norm
         _appLanguage.value = norm
+        AgentRuntimeState.syncLanguage(norm)
     }
 
     fun setMode2(enabled: Boolean) {
         prefs.mode2Enabled = enabled
         _mode2Enabled.value = enabled
+        AgentRuntimeState.syncMode2(enabled)
     }
 
     fun setBlackOverlayEnabled(enabled: Boolean) {

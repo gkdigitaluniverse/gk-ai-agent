@@ -74,6 +74,7 @@ data class AgentMemoryEntity(
 
 /**
  * Layer 1 Persistent Memory: Durable cross-session user profile, preferences, and project facts.
+ * Sent on BOTH New Chat and Old Chat resume.
  */
 @Entity(
     tableName = "user_memory_facts",
@@ -142,10 +143,48 @@ data class MissionStepEntity(
 data class SessionSummaryEntity(
     @PrimaryKey(autoGenerate = true)
     val summaryId: Long = 0,
-    val sessionKey: String, // "manual_global" or "queue_<id>"
+    val sessionKey: String, // "chat_<chatId>" or "queue_<id>"
     val rollingSummary: String,
     val recentTurnsJson: String,
     val lastResetReason: String = "",
     val turnCount: Int = 0,
     val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Phase 2 (GK v4.1): Gemini-style independent Chat Session with its own isolated compressed memory.
+ */
+@Entity(tableName = "chat_sessions")
+data class ChatSessionEntity(
+    @PrimaryKey(autoGenerate = true)
+    val chatId: Long = 0,
+    val title: String = "नई चैट",
+    val compressedMemory: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Phase 2 (GK v4.1): User-visible message transcript belonging to a specific ChatSessionEntity.
+ */
+@Entity(
+    tableName = "chat_messages",
+    foreignKeys = [
+        ForeignKey(
+            entity = ChatSessionEntity::class,
+            parentColumns = ["chatId"],
+            childColumns = ["chatId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("chatId")]
+)
+data class ChatMessageEntity(
+    @PrimaryKey(autoGenerate = true)
+    val messageId: Long = 0,
+    val chatId: Long,
+    val role: String, // USER_VOICE, USER_TEXT, AI_REPLY, ACTION_MILESTONE, SYSTEM_ALERT
+    val text: String,
+    val timestampLabel: String,
+    val createdAtMs: Long = System.currentTimeMillis()
 )

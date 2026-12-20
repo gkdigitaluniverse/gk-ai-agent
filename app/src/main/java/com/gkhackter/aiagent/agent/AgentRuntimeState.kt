@@ -49,7 +49,7 @@ data class MissionStepUi(
 
 /**
  * Single real-time reactive state bus bridging AgentForegroundService, GeminiLiveClient,
- * AgentAccessibilityService, Jarvis Floating Overlay, and Jetpack Compose UI.
+ * AgentAccessibilityService, Jarvis Floating Overlay, Chat History, and Jetpack Compose UI.
  */
 object AgentRuntimeState {
 
@@ -103,6 +103,37 @@ object AgentRuntimeState {
 
     private val _feed = MutableStateFlow<List<AgentFeedItem>>(emptyList())
     val feed: StateFlow<List<AgentFeedItem>> = _feed.asStateFlow()
+
+    // Phase 2: Active Chat Session state (0L = fresh New Chat, >0L = saved/resumed chat)
+    private val _activeChatId = MutableStateFlow(0L)
+    val activeChatId: StateFlow<Long> = _activeChatId.asStateFlow()
+
+    private val _activeChatTitle = MutableStateFlow("नई चैट")
+    val activeChatTitle: StateFlow<String> = _activeChatTitle.asStateFlow()
+
+    // Live sync for self-app control updates
+    private val _mode2Sync = MutableStateFlow(true)
+    val mode2Sync: StateFlow<Boolean> = _mode2Sync.asStateFlow()
+
+    private val _languageSync = MutableStateFlow("hi")
+    val languageSync: StateFlow<String> = _languageSync.asStateFlow()
+
+    fun setActiveChat(chatId: Long, title: String) {
+        _activeChatId.value = chatId
+        _activeChatTitle.value = title.ifBlank { "नई चैट" }
+    }
+
+    fun replaceFeed(items: List<AgentFeedItem>) {
+        _feed.value = items.takeLast(80)
+    }
+
+    fun syncMode2(enabled: Boolean) {
+        _mode2Sync.value = enabled
+    }
+
+    fun syncLanguage(lang: String) {
+        _languageSync.value = if (lang == "en") "en" else "hi"
+    }
 
     fun setState(
         state: LiveConnectionState,

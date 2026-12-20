@@ -28,11 +28,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Shield
@@ -129,6 +127,8 @@ fun HomeScreen(
     val feed by viewModel.liveFeed.collectAsState()
     val mode1 by viewModel.mode1Enabled.collectAsState()
     val mode2 by viewModel.mode2Enabled.collectAsState()
+    val wakeWordEnabled by viewModel.wakeWordEnabled.collectAsState()
+    val activeChatTitle by viewModel.activeChatTitle.collectAsState()
     val queue by viewModel.taskQueue.collectAsState()
     val perms by viewModel.permissions.collectAsState()
     val apiKey by viewModel.geminiApiKey.collectAsState()
@@ -171,7 +171,7 @@ fun HomeScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Setup / API Readiness Banner (never hidden)
+        // 1. Setup / API Readiness Banner
         if (apiKey.isBlank() || !perms.coreLiveReady) {
             Card(
                 shape = RoundedCornerShape(18.dp),
@@ -192,9 +192,9 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = if (apiKey.isBlank()) {
-                            "Jarvis शुरू करने के लिए सेटिंग्स में अपनी Gemini API Keys डालें।"
+                            "GK शुरू करने के लिए सेटिंग्स में अपनी Gemini API Keys डालें।"
                         } else {
-                            "Accessibility, Overlay और Mic चालू करें ताकि Jarvis स्क्रीन के ऊपर नीले ऑर्ब के साथ काम कर सके।"
+                            "Accessibility, Overlay और Mic चालू करें ताकि GK स्क्रीन के ऊपर नीले ऑर्ब के साथ काम कर सके।"
                         },
                         color = TextSecondary,
                         fontSize = 12.5.sp
@@ -215,7 +215,7 @@ fun HomeScreen(
             }
         }
 
-        // 2. Jarvis Telemetry Status Bar
+        // 2. Telemetry Status Bar + Active Chat Pill
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -249,15 +249,11 @@ fun HomeScreen(
                                 fontSize = 14.sp
                             )
                             val sub = buildString {
-                                if (activeModel.isNotBlank()) append(activeModel)
-                                if (activeKeyLabel.isNotBlank()) {
-                                    if (isNotEmpty()) append(" • ")
-                                    append(activeKeyLabel)
-                                }
+                                append("💬 $activeChatTitle")
+                                if (activeModel.isNotBlank()) append(" • $activeModel")
+                                if (activeKeyLabel.isNotBlank()) append(" • $activeKeyLabel")
                             }
-                            if (sub.isNotBlank()) {
-                                Text(text = sub, color = TextMuted, fontSize = 11.sp)
-                            }
+                            Text(text = sub, color = TextMuted, fontSize = 11.sp)
                         }
                     }
 
@@ -351,7 +347,7 @@ fun HomeScreen(
             }
         }
 
-        // 3. Hero Live Audio Waveform Jarvis Orb
+        // 3. Hero Live Audio Waveform GK Orb
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(26.dp),
@@ -372,7 +368,6 @@ fun HomeScreen(
                         val center = Offset(size.width / 2f, size.height / 2f)
                         val baseR = size.minDimension * 0.34f
 
-                        // Outer radial energy aura
                         drawCircle(
                             brush = Brush.radialGradient(
                                 colors = listOf(
@@ -386,7 +381,6 @@ fun HomeScreen(
                             center = center
                         )
 
-                        // 24 Audio-reactive radial waveform bars
                         val barCount = 24
                         for (i in 0 until barCount) {
                             val angleRad = (i * (360.0 / barCount) + ringRotation * 0.4) * PI / 180.0
@@ -410,7 +404,6 @@ fun HomeScreen(
                             )
                         }
 
-                        // Rotating SweepGradient energy ring
                         rotate(degrees = ringRotation, pivot = center) {
                             drawCircle(
                                 brush = Brush.sweepGradient(
@@ -424,7 +417,6 @@ fun HomeScreen(
                         }
                     }
 
-                    // Center Interactive Core Button
                     Box(
                         modifier = Modifier
                             .size(116.dp)
@@ -454,7 +446,7 @@ fun HomeScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(
                                 imageVector = if (isSessionActive) Icons.Default.Stop else Icons.Default.GraphicEq,
-                                contentDescription = "Jarvis शुरू या बंद करें",
+                                contentDescription = "GK शुरू या बंद करें",
                                 tint = Color.White,
                                 modifier = Modifier.size(38.dp)
                             )
@@ -472,9 +464,9 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = if (isSessionActive) {
-                        "Jarvis सक्रिय है — जब तक आप बंद न करें, यह लगातार काम करता रहेगा"
+                        if (isEn) "GK is live — continuous control until you tap Stop" else "GK सक्रिय है — जब तक आप बंद न करें, यह लगातार काम करता रहेगा"
                     } else {
-                        "टैप करते ही ऐप मिनिमाइज़ होगा और स्क्रीन पर नीला Jarvis ऑर्ब चालू हो जाएगा"
+                        if (isEn) "Tap to minimize and activate the floating GK Orb + RGB Glow" else "टैप करते ही ऐप मिनिमाइज़ होगा और स्क्रीन पर नीला GK ऑर्ब + RGB ग्लो चालू हो जाएगा"
                     },
                     color = TextSecondary,
                     fontSize = 12.5.sp,
@@ -501,7 +493,7 @@ fun HomeScreen(
                     onValueChange = { commandInput = it },
                     placeholder = {
                         Text(
-                            "लिखकर लंबा काम दें (जैसे: YouTube रिसर्च करके नोट्स बनाओ)",
+                            if (isEn) "Type a command (e.g. Schedule YouTube research at 10 PM)" else "लिखकर काम दें (जैसे: रात 10 बजे का शेड्यूल सेट करो)",
                             color = TextMuted,
                             fontSize = 12.5.sp
                         )
@@ -543,7 +535,7 @@ fun HomeScreen(
             }
         }
 
-        // 5. Multi-Step Mission Timeline Card (auto-shown when a multi-step plan is active)
+        // 5. Multi-Step Mission Timeline Card
         if (missionSteps.isNotEmpty()) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -564,7 +556,7 @@ fun HomeScreen(
             }
         }
 
-        // 6. Live Conversation & Action Feed
+        // 6. Live Conversation & Chat Transcript Feed
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
@@ -578,13 +570,13 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "लाइव गतिविधि और जवाब",
+                        text = if (isEn) "Live Chat & Activity" else "लाइव चैट और गतिविधि",
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary
                     )
                     if (feed.isNotEmpty()) {
                         Text(
-                            text = "साफ़ करें",
+                            text = if (isEn) "Clear" else "साफ़ करें",
                             color = JarvisCyan,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -595,13 +587,17 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(10.dp))
                 if (feed.isEmpty()) {
                     Text(
-                        text = "यहाँ Jarvis के हर लाइव जवाब, एक्शन स्टेप्स और 3-लेयर मेमोरी अपडेट्स दिखेंगे।",
+                        text = if (isEn) {
+                            "Every live reply, action step, and saved chat transcript appears here."
+                        } else {
+                            "यहाँ GK के हर लाइव जवाब, एक्शन स्टेप्स और इस चैट की पूरी बातचीत दिखेगी।"
+                        },
                         color = TextMuted,
                         fontSize = 13.sp
                     )
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        feed.takeLast(8).forEach { item ->
+                        feed.takeLast(12).forEach { item ->
                             FeedBubble(item)
                         }
                     }
@@ -609,7 +605,7 @@ fun HomeScreen(
             }
         }
 
-        // 7. Dual Mode Controls
+        // 7. Independent Engines + Hands-Free "OK GK" Wake-Word
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
@@ -617,15 +613,28 @@ fun HomeScreen(
             border = BorderStroke(1.dp, ObsidianBorder)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(if (isEn) "Independent Engines (AI vs 0-API Watchdog)" else "स्वतंत्र इंजन (AI और 0-API वॉचडॉग)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Text(
+                    if (isEn) "Independent Engines & Wake-Word" else "स्वतंत्र इंजन और 'OK GK' वेक-वर्ड",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(if (isEn) "Mode 1: GK Live AI Screen Control" else "मोड 1: GK लाइव AI स्क्रीन कंट्रोल", fontWeight = FontWeight.Bold, color = TextPrimary, fontSize = 14.sp)
-                        Text(if (isEn) "Turn OFF to spend 0 API tokens while Watchdog runs alone" else "रात को 0 API खर्च के लिए इसे बंद रखकर सिर्फ़ वॉचडॉग चला सकते हैं", fontSize = 12.sp, color = TextMuted)
+                        Text(
+                            if (isEn) "Mode 1: GK Live AI Screen Control" else "मोड 1: GK लाइव AI स्क्रीन कंट्रोल",
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary,
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            if (isEn) "Turn OFF to spend 0 API tokens while Watchdog runs alone" else "रात को 0 API खर्च के लिए इसे बंद रखकर सिर्फ़ वॉचडॉग चला सकते हैं",
+                            fontSize = 12.sp,
+                            color = TextMuted
+                        )
                     }
                     Switch(
                         checked = mode1,
@@ -668,6 +677,44 @@ fun HomeScreen(
                             onCheckedChange = { viewModel.setMode2(it) },
                             modifier = Modifier.testTag("switch_mode2"),
                             colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = BrandGreen)
+                        )
+                    }
+                }
+                // Phase 3: Hands-Free "OK GK" Background Wake-Word Toggle
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (wakeWordEnabled) ElectricIndigoSoft.copy(alpha = 0.55f) else ObsidianCardAlt,
+                    border = BorderStroke(1.dp, if (wakeWordEnabled) JarvisCyan.copy(alpha = 0.7f) else ObsidianBorder)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isEn) "🎙️ Hands-Free \"OK GK\" Wake-Word" else "🎙️ हैंड्स-फ़्री \"OK GK\" वेक-वर्ड",
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (wakeWordEnabled) JarvisCyan else TextPrimary,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                text = if (wakeWordEnabled) {
+                                    if (isEn) "Listening • Wakes unlocked phone immediately; prompts to unlock if locked" else "सक्रिय • अनलॉक फ़ोन तुरंत जगाएगा; लॉक होने पर अनलॉक करने को बोलेगा"
+                                } else {
+                                    if (isEn) "Turn ON to wake GK hands-free by saying \"OK GK\"" else "\"OK GK\" बोलकर बिना छुए GK चालू करने के लिए ऑन करें"
+                                },
+                                fontSize = 11.5.sp,
+                                color = TextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = wakeWordEnabled,
+                            onCheckedChange = { viewModel.setWakeWordEnabled(it) },
+                            modifier = Modifier.testTag("switch_wake_word"),
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = JarvisCyan)
                         )
                     }
                 }
@@ -757,7 +804,7 @@ private fun FeedBubble(item: AgentFeedItem) {
         FeedItemType.AI_REPLY -> Quad(
             BrandGreenSoft.copy(alpha = 0.6f),
             BrandGreen.copy(alpha = 0.45f),
-            "Jarvis • ${item.timestamp}",
+            "GK • ${item.timestamp}",
             BrandGreen
         )
         FeedItemType.ACTION_MILESTONE -> Quad(
