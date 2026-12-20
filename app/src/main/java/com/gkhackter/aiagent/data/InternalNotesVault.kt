@@ -27,7 +27,7 @@ class InternalNotesVault(context: Context) {
             val block = if (file.exists() && append) {
                 "\n\n---\n### $stamp\n${content.trim()}\n"
             } else {
-                "# ${title.ifBlank { safeTitle }}\n_Updated: $stamp_\n\n${content.trim()}\n"
+                "# ${title.ifBlank { safeTitle }}\n_Updated: ${stamp}_\n\n${content.trim()}\n"
             }
             if (file.exists() && append) {
                 file.appendText(block, Charsets.UTF_8)
