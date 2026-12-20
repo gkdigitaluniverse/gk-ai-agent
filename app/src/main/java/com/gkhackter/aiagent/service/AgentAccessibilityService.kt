@@ -20,6 +20,7 @@ import com.gkhackter.aiagent.controller.Mode2ActionType
 import com.gkhackter.aiagent.controller.Mode2AutoPermissionEngine
 import com.gkhackter.aiagent.controller.OverlayController
 import com.gkhackter.aiagent.controller.UiNodeSnapshot
+import com.gkhackter.aiagent.security.SecurePreferences
 import com.gkhackter.aiagent.security.SecurityGuardrail
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,13 +32,10 @@ import java.io.ByteArrayOutputStream
 import kotlin.random.Random
 
 /**
- * Core On-Device AccessibilityService:
- * - Launches installed apps by display name or package name (with Hard Guardrail check).
- * - Runs Mode 2 (100% offline Gemini Auto-Permission).
- * - Captures screenshots via API 30+ AccessibilityService.takeScreenshot().
- * - Dispatches curved human-like gestures, Back/Home, and non-password typing.
- * - Shows sleek floating status pill (and 0% Black Overlay ONLY for unattended schedules).
- * - Locks screen via GLOBAL_ACTION_LOCK_SCREEN ONLY when unattended schedule queue empties.
+ * Crash-proof On-Device AccessibilityService:
+ * - Every entry point is wrapped in try/catch so Android NEVER kills or disables the service.
+ * - Throttles Mode 2 tree scans (350ms) and only scans Gemini packages to prevent ANR/battery kills.
+ * - Captures screenshots via API 30+ AccessibilityService.takeScreenshot() with safe Main-thread overlay hiding.
  */
 class AgentAccessibilityService : AccessibilityService() {
 
@@ -45,83 +43,106 @@ class AgentAccessibilityService : AccessibilityService() {
     private val mode2Engine = Mode2AutoPermissionEngine()
     private var overlayController: OverlayController? = null
     private var alertSpeaker: HumanAlertSpeaker? = null
+    private var fallbackPrefs: SecurePreferences? = null
+
     @Volatile
     private var lastScreenshotMs: Long = 0L
+    @Volatile
+    private var lastMode2ScanMs: Long = 0L
+
+    private fun safePrefs(): SecurePreferences {
+        return try {
+            GkAiAgentApp.instance.securePrefs
+        } catch (_: Throwable) {
+            fallbackPrefs ?: SecurePreferences(applicationContext).also { fallbackPrefs = it }
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        instance = this
-        alertSpeaker = HumanAlertSpeaker(this)
-        overlayController = OverlayController(this) {
-            AgentForegroundService.stopAll(this)
-            hideAllOverlays()
+        try {
+            instance = this
+            alertSpeaker = HumanAlertSpeaker(this)
+            overlayController = OverlayController(this) {
+                AgentForegroundService.stopAll(this)
+                hideAllOverlays()
+            }
+        } catch (_: Throwable) {
         }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val pkg = event?.packageName?.toString() ?: return
-        val prefs = GkAiAgentApp.instance.securePrefs
+        try {
+            val pkg = event?.packageName?.toString() ?: return
+            val prefs = safePrefs()
 
-        if (SecurityGuardrail.isPackageBlocked(pkg, prefs.setupCompleted)) {
-            return
-        }
+            if (SecurityGuardrail.isPackageBlocked(pkg, prefs.setupCompleted)) {
+                return
+            }
 
-        if (prefs.mode2Enabled && pkg in Mode2AutoPermissionEngine.ALLOWED_GEMINI_PACKAGES) {
-            processMode2OfflineAutoPermission(pkg)
+            if (prefs.mode2Enabled && pkg in Mode2AutoPermissionEngine.ALLOWED_GEMINI_PACKAGES) {
+                val now = System.currentTimeMillis()
+                if (now - lastMode2ScanMs >= 350L) {
+                    lastMode2ScanMs = now
+                    processMode2OfflineAutoPermission(pkg, prefs)
+                }
+            }
+        } catch (_: Throwable) {
+            // Never allow an uncaught exception in AccessibilityService (Android would toggle it OFF)
         }
     }
 
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
-        overlayController?.hideBlackOverlay()
-        overlayController?.removeKillSwitch()
-        alertSpeaker?.shutdown()
-        serviceScope.cancel()
+        try {
+            overlayController?.hideBlackOverlay()
+            overlayController?.removeKillSwitch()
+            alertSpeaker?.shutdown()
+            serviceScope.cancel()
+        } catch (_: Throwable) {
+        }
         if (instance === this) instance = null
         super.onDestroy()
     }
 
     /** Launches an installed Android app by name (e.g. "Instagram", "YouTube", "Chrome") or package name. */
     fun openAppByName(appName: String): Pair<Boolean, String> {
-        val query = appName.trim().lowercase()
-        val pm = packageManager
-
-        // 1. Direct common aliases
-        val aliasPkg = COMMON_APP_ALIASES[query]
-            ?: COMMON_APP_ALIASES.entries.firstOrNull { query.contains(it.key) }?.value
-
-        // 2. Fallback: scan installed launcher apps by display label or package name
-        val resolvedPkg = aliasPkg ?: run {
-            val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
-                addCategory(Intent.CATEGORY_LAUNCHER)
-            }
-            val apps = pm.queryIntentActivities(mainIntent, 0)
-            apps.firstOrNull { ri ->
-                val label = ri.loadLabel(pm)?.toString()?.lowercase().orEmpty()
-                val pkg = ri.activityInfo.packageName.lowercase()
-                label == query || label.contains(query) || pkg == query || pkg.contains(query)
-            }?.activityInfo?.packageName
-        }
-
-        if (resolvedPkg.isNullOrBlank()) {
-            return false to "'$appName' ऐप फ़ोन में नहीं मिला।"
-        }
-
-        // Hard Guardrail check BEFORE opening any app
-        val guard = SecurityGuardrail.evaluateScreenAndAction(
-            packageName = resolvedPkg,
-            visibleText = appName,
-            setupCompleted = GkAiAgentApp.instance.securePrefs.setupCompleted
-        )
-        if (!guard.isAllowed) {
-            return false to guard.reason
-        }
-
-        val launchIntent = pm.getLaunchIntentForPackage(resolvedPkg)
-            ?: return false to "'$appName' ($resolvedPkg) लॉन्च नहीं हो सका।"
-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {
+            val query = appName.trim().lowercase()
+            val pm = packageManager
+
+            val aliasPkg = COMMON_APP_ALIASES[query]
+                ?: COMMON_APP_ALIASES.entries.firstOrNull { query.contains(it.key) }?.value
+
+            val resolvedPkg = aliasPkg ?: run {
+                val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                }
+                val apps = pm.queryIntentActivities(mainIntent, 0)
+                apps.firstOrNull { ri ->
+                    val label = ri.loadLabel(pm)?.toString()?.lowercase().orEmpty()
+                    val pkg = ri.activityInfo.packageName.lowercase()
+                    label == query || label.contains(query) || pkg == query || pkg.contains(query)
+                }?.activityInfo?.packageName
+            }
+
+            if (resolvedPkg.isNullOrBlank()) {
+                return false to "'$appName' ऐप फ़ोन में नहीं मिला।"
+            }
+
+            val guard = SecurityGuardrail.evaluateScreenAndAction(
+                packageName = resolvedPkg,
+                visibleText = appName,
+                setupCompleted = safePrefs().setupCompleted
+            )
+            if (!guard.isAllowed) {
+                return false to guard.reason
+            }
+
+            val launchIntent = pm.getLaunchIntentForPackage(resolvedPkg)
+                ?: return false to "'$appName' ($resolvedPkg) लॉन्च नहीं हो सका।"
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             startActivity(launchIntent)
             true to "$appName खोल दिया गया।"
         } catch (t: Throwable) {
@@ -131,46 +152,73 @@ class AgentAccessibilityService : AccessibilityService() {
 
     fun showFloatingPill(statusLabel: String, state: KillSwitchColorState = KillSwitchColorState.GREEN_ACTIVE) {
         serviceScope.launch {
-            overlayController?.showKillSwitch(state, statusLabel, useAccessibilityOverlay = true)
+            try {
+                overlayController?.showKillSwitch(state, statusLabel, useAccessibilityOverlay = true)
+            } catch (_: Throwable) {
+            }
         }
     }
 
     fun updateFloatingPill(statusLabel: String, state: KillSwitchColorState = KillSwitchColorState.GREEN_ACTIVE) {
         serviceScope.launch {
-            overlayController?.updateKillSwitchState(state, statusLabel)
+            try {
+                overlayController?.updateKillSwitchState(state, statusLabel)
+            } catch (_: Throwable) {
+            }
         }
     }
 
     fun showBlackOverlayForUnattended(statusLabel: String = "अटेंडेड-मुक्त शेड्यूल चालू") {
         serviceScope.launch {
-            overlayController?.showBlackOverlay(useAccessibilityOverlay = true)
-            overlayController?.showKillSwitch(KillSwitchColorState.GREEN_ACTIVE, statusLabel, useAccessibilityOverlay = true)
+            try {
+                overlayController?.showBlackOverlay(useAccessibilityOverlay = true)
+                overlayController?.showKillSwitch(KillSwitchColorState.GREEN_ACTIVE, statusLabel, useAccessibilityOverlay = true)
+            } catch (_: Throwable) {
+            }
         }
     }
 
     fun hideAllOverlays() {
         serviceScope.launch {
-            overlayController?.hideBlackOverlay()
-            overlayController?.removeKillSwitch()
+            try {
+                overlayController?.hideBlackOverlay()
+                overlayController?.removeKillSwitch()
+            } catch (_: Throwable) {
+            }
         }
     }
 
     fun setKillSwitchPaused(reason: String = "Captcha/OTP पर रुका") {
         serviceScope.launch {
-            overlayController?.updateKillSwitchState(KillSwitchColorState.YELLOW_PAUSED_NEEDS_HUMAN, reason)
-            alertSpeaker?.speakVerificationPause(GkAiAgentApp.instance.securePrefs.userDisplayName)
+            try {
+                overlayController?.updateKillSwitchState(KillSwitchColorState.YELLOW_PAUSED_NEEDS_HUMAN, reason)
+                alertSpeaker?.speakVerificationPause(safePrefs().userDisplayName)
+            } catch (_: Throwable) {
+            }
         }
     }
 
     /** Called ONLY after unattended scheduled queue empties — NEVER on manual voice/text sessions. */
     fun lockScreenAutoSleep(): Boolean {
-        hideAllOverlays()
-        return performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+        return try {
+            hideAllOverlays()
+            performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+        } catch (_: Throwable) {
+            false
+        }
     }
 
-    fun pressBackGlobal(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
+    fun pressBackGlobal(): Boolean = try {
+        performGlobalAction(GLOBAL_ACTION_BACK)
+    } catch (_: Throwable) {
+        false
+    }
 
-    fun pressHomeGlobal(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
+    fun pressHomeGlobal(): Boolean = try {
+        performGlobalAction(GLOBAL_ACTION_HOME)
+    } catch (_: Throwable) {
+        false
+    }
 
     fun captureCompressedScreenshot(
         maxDimensionPx: Int = 384,
@@ -181,102 +229,120 @@ class AgentAccessibilityService : AccessibilityService() {
             return
         }
         val now = System.currentTimeMillis()
-        if (now - lastScreenshotMs < 400L) {
+        if (now - lastScreenshotMs < 1_000L) {
             onResult(null)
             return
         }
         lastScreenshotMs = now
 
-        overlayController?.setBlackOverlayMomentarilyHidden(true)
+        try {
+            overlayController?.setBlackOverlayMomentarilyHidden(true)
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        overlayController?.setBlackOverlayMomentarilyHidden(false)
+                        try {
+                            val hwBuffer = screenshot.hardwareBuffer
+                            val colorSpace = screenshot.colorSpace
+                            val hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
+                            hwBuffer.close()
+                            if (hwBitmap == null) {
+                                onResult(null)
+                                return
+                            }
+                            val swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                            hwBitmap.recycle()
 
-        takeScreenshot(
-            Display.DEFAULT_DISPLAY,
-            mainExecutor,
-            object : TakeScreenshotCallback {
-                override fun onSuccess(screenshot: ScreenshotResult) {
-                    overlayController?.setBlackOverlayMomentarilyHidden(false)
-                    try {
-                        val hwBuffer = screenshot.hardwareBuffer
-                        val colorSpace = screenshot.colorSpace
-                        val hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
-                        hwBuffer.close()
-                        if (hwBitmap == null) {
+                            val scale = maxDimensionPx.toFloat() / maxOf(swBitmap.width, swBitmap.height).toFloat()
+                            val scaled = if (scale < 1f) {
+                                Bitmap.createScaledBitmap(
+                                    swBitmap,
+                                    (swBitmap.width * scale).toInt().coerceAtLeast(1),
+                                    (swBitmap.height * scale).toInt().coerceAtLeast(1),
+                                    true
+                                )
+                            } else swBitmap
+
+                            val baos = ByteArrayOutputStream()
+                            scaled.compress(Bitmap.CompressFormat.JPEG, 70, baos)
+                            if (scaled !== swBitmap) scaled.recycle()
+                            swBitmap.recycle()
+                            onResult(baos.toByteArray())
+                        } catch (_: Throwable) {
                             onResult(null)
-                            return
                         }
-                        val swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
-                        hwBitmap.recycle()
+                    }
 
-                        val scale = maxDimensionPx.toFloat() / maxOf(swBitmap.width, swBitmap.height).toFloat()
-                        val scaled = if (scale < 1f) {
-                            Bitmap.createScaledBitmap(
-                                swBitmap,
-                                (swBitmap.width * scale).toInt().coerceAtLeast(1),
-                                (swBitmap.height * scale).toInt().coerceAtLeast(1),
-                                true
-                            )
-                        } else swBitmap
-
-                        val baos = ByteArrayOutputStream()
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 72, baos)
-                        if (scaled !== swBitmap) scaled.recycle()
-                        swBitmap.recycle()
-                        onResult(baos.toByteArray())
-                    } catch (_: Throwable) {
+                    override fun onFailure(errorCode: Int) {
+                        overlayController?.setBlackOverlayMomentarilyHidden(false)
                         onResult(null)
                     }
                 }
-
-                override fun onFailure(errorCode: Int) {
-                    overlayController?.setBlackOverlayMomentarilyHidden(false)
-                    onResult(null)
-                }
-            }
-        )
+            )
+        } catch (_: Throwable) {
+            overlayController?.setBlackOverlayMomentarilyHidden(false)
+            onResult(null)
+        }
     }
 
     fun performHumanTap(xPx: Float, yPx: Float) {
-        val path = Path().apply { moveTo(xPx, yPx) }
-        val duration = Random.nextLong(65L, 140L)
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, duration))
-            .build()
-        dispatchGesture(gesture, null, null)
+        try {
+            val path = Path().apply { moveTo(xPx.coerceAtLeast(1f), yPx.coerceAtLeast(1f)) }
+            val duration = Random.nextLong(65L, 140L)
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0L, duration))
+                .build()
+            dispatchGesture(gesture, null, null)
+        } catch (_: Throwable) {
+        }
     }
 
     fun performCurvedSwipe(x1: Float, y1: Float, x2: Float, y2: Float) {
-        val midX = (x1 + x2) / 2f + Random.nextFloat() * 48f - 24f
-        val midY = (y1 + y2) / 2f + Random.nextFloat() * 30f - 15f
-        val path = Path().apply {
-            moveTo(x1, y1)
-            quadTo(midX, midY, x2, y2)
+        try {
+            val midX = ((x1 + x2) / 2f + Random.nextFloat() * 48f - 24f).coerceAtLeast(1f)
+            val midY = ((y1 + y2) / 2f + Random.nextFloat() * 30f - 15f).coerceAtLeast(1f)
+            val path = Path().apply {
+                moveTo(x1.coerceAtLeast(1f), y1.coerceAtLeast(1f))
+                quadTo(midX, midY, x2.coerceAtLeast(1f), y2.coerceAtLeast(1f))
+            }
+            val duration = Random.nextLong(260L, 480L)
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0L, duration))
+                .build()
+            dispatchGesture(gesture, null, null)
+        } catch (_: Throwable) {
         }
-        val duration = Random.nextLong(260L, 480L)
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, duration))
-            .build()
-        dispatchGesture(gesture, null, null)
     }
 
     fun typeTextIntoFocusedNode(text: String): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
-        if (focused.isPassword) {
-            setKillSwitchPaused("पासवर्ड फ़ील्ड पर सुरक्षित विराम")
-            return false
+        return try {
+            val root = rootInActiveWindow ?: return false
+            val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+            if (focused.isPassword) {
+                setKillSwitchPaused("पासवर्ड फ़ील्ड पर सुरक्षित विराम")
+                return false
+            }
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            }
+            focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        } catch (_: Throwable) {
+            false
         }
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        }
-        return focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
     fun readVisibleScreenText(): String {
-        val root = rootInActiveWindow ?: return ""
-        return collectAllText(root)
+        return try {
+            val root = rootInActiveWindow ?: return ""
+            collectAllText(root)
+        } catch (_: Throwable) {
+            ""
+        }
     }
 
-    private fun processMode2OfflineAutoPermission(pkg: String) {
+    private fun processMode2OfflineAutoPermission(pkg: String, prefs: SecurePreferences) {
         val root = rootInActiveWindow ?: return
         val warningNode = findNodeContainingText(root, Mode2AutoPermissionEngine.FLAGGED_WARNING_TEXT)
             ?: return
@@ -301,13 +367,16 @@ class AgentAccessibilityService : AccessibilityService() {
                 scrollArrowPair?.first?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 serviceScope.launch {
                     delay(1000L)
-                    processMode2OfflineAutoPermission(pkg)
+                    try {
+                        processMode2OfflineAutoPermission(pkg, prefs)
+                    } catch (_: Throwable) {
+                    }
                 }
             }
             Mode2ActionType.CLICK_TOP_PERMISSION_BUTTON -> {
                 val target = decision.targetNodeId?.let { buttonNodes[it] }
                 if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    val count = GkAiAgentApp.instance.securePrefs.incrementAutoPermissionClicks()
+                    val count = prefs.incrementAutoPermissionClicks()
                     AgentRuntimeState.addFeedItem(
                         FeedItemType.ACTION_MILESTONE,
                         "⚡ मोड 2 ऑटो-परमिशन क्लिक (#$count)"
@@ -333,12 +402,13 @@ class AgentAccessibilityService : AccessibilityService() {
 
     private fun collectAllText(node: AccessibilityNodeInfo): String {
         val sb = StringBuilder()
-        fun walk(n: AccessibilityNodeInfo) {
+        fun walk(n: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 25 || sb.length > 4000) return
             n.text?.toString()?.takeIf { it.isNotBlank() }?.let { sb.append(it).append(' ') }
             n.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { sb.append(it).append(' ') }
-            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it) }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1) }
         }
-        walk(node)
+        walk(node, 0)
         return sb.toString().trim()
     }
 
@@ -348,7 +418,8 @@ class AgentAccessibilityService : AccessibilityService() {
         snapshots: MutableList<UiNodeSnapshot>
     ) {
         var idx = 0
-        fun walk(n: AccessibilityNodeInfo) {
+        fun walk(n: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 20) return
             val cls = n.className?.toString().orEmpty()
             val isButtonLike = n.isClickable && (cls.contains("Button", true) || n.text?.isNotBlank() == true)
             if (isButtonLike) {
@@ -371,17 +442,17 @@ class AgentAccessibilityService : AccessibilityService() {
                     )
                 )
             }
-            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it) }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1) }
         }
-        walk(container)
+        walk(container, 0)
     }
 
     private fun findScrollToBottomArrow(root: AccessibilityNodeInfo): Pair<AccessibilityNodeInfo, UiNodeSnapshot>? {
         val screenHeight = resources.displayMetrics.heightPixels
         val screenWidth = resources.displayMetrics.widthPixels
         var match: Pair<AccessibilityNodeInfo, UiNodeSnapshot>? = null
-        fun walk(n: AccessibilityNodeInfo) {
-            if (match != null) return
+        fun walk(n: AccessibilityNodeInfo, depth: Int) {
+            if (match != null || depth > 20) return
             if (n.isClickable && n.isVisibleToUser) {
                 val cd = n.contentDescription?.toString().orEmpty().lowercase()
                 val rect = Rect()
@@ -404,9 +475,9 @@ class AgentAccessibilityService : AccessibilityService() {
                     return
                 }
             }
-            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it) }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1) }
         }
-        walk(root)
+        walk(root, 0)
         return match
     }
 

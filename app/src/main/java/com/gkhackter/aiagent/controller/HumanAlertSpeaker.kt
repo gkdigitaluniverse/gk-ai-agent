@@ -1,12 +1,14 @@
 package com.gkhackter.aiagent.controller
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import java.util.Locale
 
 /**
- * Custom-name Human-in-the-Loop Hindi audio alert when Captcha, OTP, Password,
- * or sensitive verification pauses the agent.
+ * Custom-name Human-in-the-Loop Hindi audio alert at FULL loudspeaker volume (USAGE_MEDIA)
+ * when Captcha, OTP, Password, or sensitive verification pauses the agent.
  */
 class HumanAlertSpeaker(context: Context) : TextToSpeech.OnInitListener {
 
@@ -23,9 +25,21 @@ class HumanAlertSpeaker(context: Context) : TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            val hi = Locale("hi", "IN")
-            val res = tts?.setLanguage(hi)
-            ready = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
+            try {
+                tts?.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                val hi = Locale("hi", "IN")
+                val res = tts?.setLanguage(hi)
+                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts?.setLanguage(Locale.getDefault())
+                }
+                ready = true
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -37,7 +51,10 @@ class HumanAlertSpeaker(context: Context) : TextToSpeech.OnInitListener {
     fun speak(message: String) {
         if (!ready) return
         try {
-            tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "gk_alert_${System.currentTimeMillis()}")
+            val params = Bundle().apply {
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+            }
+            tts?.speak(message, TextToSpeech.QUEUE_FLUSH, params, "gk_alert_${System.currentTimeMillis()}")
         } catch (_: Throwable) {
         }
     }

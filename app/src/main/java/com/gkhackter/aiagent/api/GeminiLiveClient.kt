@@ -21,6 +21,7 @@ data class LiveToolCall(
 interface GeminiLiveListener {
     fun onSetupComplete()
     fun onAudioOutputPcm24k(pcmBytes: ByteArray)
+    fun onTurnComplete()
     fun onUserTranscript(text: String)
     fun onAssistantTranscript(text: String)
     fun onToolCall(call: LiveToolCall)
@@ -34,11 +35,11 @@ interface GeminiLiveListener {
 
 /**
  * Official Gemini Live API BidiGenerateContent WebSocket client.
- * - Handles BOTH text AND binary UTF-8 WebSocket frames (Google Live API sends JSON over binary frames).
- * - Enables inputAudioTranscription + outputAudioTranscription so user sees real-time Hindi responses.
+ * - Handles BOTH text AND binary UTF-8 WebSocket frames.
+ * - Automatically uses `mediaChunks` for 2.5-series Live models and `audio`/`video` fields for 3.x/4.x Live models
+ *   so 5-second screenshots NEVER trigger 1007 Invalid Argument disconnects!
+ * - Tightened VAD (prefixPaddingMs=200, silenceDurationMs=300) for snappier voice responses.
  * - Keeps contextWindowCompression OFF (prevents known 1011 audio+video disconnect bug).
- * - Declares full Android control tool suite (open_app, tap, swipe, type_text, press_back, press_home,
- *   read_screen, update_memory, pause_for_human, task_complete).
  */
 class GeminiLiveClient(
     private val listener: GeminiLiveListener
@@ -50,6 +51,8 @@ class GeminiLiveClient(
 
     @Volatile
     private var webSocket: WebSocket? = null
+    @Volatile
+    private var activeModelId: String = ""
     private val setupDone = AtomicBoolean(false)
 
     fun connect(
@@ -60,6 +63,7 @@ class GeminiLiveClient(
     ) {
         closeCleanly()
         setupDone.set(false)
+        activeModelId = modelId.lowercase()
 
         val wsUrl =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${apiKey.trim()}"
@@ -81,6 +85,7 @@ class GeminiLiveClient(
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                setupDone.set(false)
                 if (code != 1000) {
                     listener.onError(code, reason.ifBlank { "कनेक्शन बंद ($code)" }, code == 1011)
                 }
@@ -107,42 +112,59 @@ class GeminiLiveClient(
 
     fun isReady(): Boolean = setupDone.get() && webSocket != null
 
+    private fun isModernLiveModel(): Boolean {
+        return activeModelId.contains("gemini-3") ||
+            activeModelId.contains("gemini-4") ||
+            activeModelId.contains("gemini-live-")
+    }
+
     fun sendPcmAudio16k(pcmBytes: ByteArray) {
         if (!isReady()) return
         val b64 = Base64.encodeToString(pcmBytes, Base64.NO_WRAP)
-        val msg = JSONObject().put(
-            "realtimeInput",
-            JSONObject().put(
-                "audio",
-                JSONObject()
-                    .put("mimeType", "audio/pcm;rate=16000")
-                    .put("data", b64)
-            )
-        )
-        webSocket?.send(msg.toString())
+        val blob = JSONObject()
+            .put("mimeType", "audio/pcm;rate=16000")
+            .put("data", b64)
+        val realtimeInput = if (isModernLiveModel()) {
+            JSONObject().put("audio", blob)
+        } else {
+            JSONObject().put("mediaChunks", JSONArray().put(blob))
+        }
+        webSocket?.send(JSONObject().put("realtimeInput", realtimeInput).toString())
     }
 
     fun sendCompressedScreenshot(jpegBytes: ByteArray) {
         if (!isReady()) return
         val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
-        val msg = JSONObject().put(
-            "realtimeInput",
-            JSONObject().put(
-                "video",
-                JSONObject()
-                    .put("mimeType", "image/jpeg")
-                    .put("data", b64)
-            )
-        )
-        webSocket?.send(msg.toString())
+        val blob = JSONObject()
+            .put("mimeType", "image/jpeg")
+            .put("data", b64)
+        val realtimeInput = if (isModernLiveModel()) {
+            JSONObject().put("video", blob)
+        } else {
+            JSONObject().put("mediaChunks", JSONArray().put(blob))
+        }
+        webSocket?.send(JSONObject().put("realtimeInput", realtimeInput).toString())
     }
 
     fun sendTextInstruction(text: String) {
         if (!isReady() || text.isBlank()) return
-        val msg = JSONObject().put(
-            "realtimeInput",
-            JSONObject().put("text", text)
-        )
+        val msg = if (isModernLiveModel()) {
+            JSONObject().put("realtimeInput", JSONObject().put("text", text))
+        } else {
+            JSONObject().put(
+                "clientContent",
+                JSONObject()
+                    .put(
+                        "turns",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("role", "user")
+                                .put("parts", JSONArray().put(JSONObject().put("text", text)))
+                        )
+                    )
+                    .put("turnComplete", true)
+            )
+        }
         webSocket?.send(msg.toString())
     }
 
@@ -199,8 +221,8 @@ class GeminiLiveClient(
                     "automaticActivityDetection",
                     JSONObject()
                         .put("disabled", false)
-                        .put("prefixPaddingMs", 300)
-                        .put("silenceDurationMs", 500)
+                        .put("prefixPaddingMs", 200)
+                        .put("silenceDurationMs", 300)
                 )
             )
             .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", buildToolDeclarations())))
@@ -372,6 +394,9 @@ class GeminiLiveClient(
                         }
                     }
                 }
+            }
+            if (sc.optBoolean("turnComplete", false)) {
+                listener.onTurnComplete()
             }
         }
 

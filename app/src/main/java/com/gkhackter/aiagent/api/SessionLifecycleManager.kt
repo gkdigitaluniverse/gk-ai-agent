@@ -6,14 +6,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 5-Step Zero-Amnesia Auto-Resume Lifecycle Manager:
- * 1. Clean Close old WebSocket (avoids 120s idle 1008 leak)
- * 2. Screenshot buffer GC
- * 3. Fresh Handshake (discards poisoned sessionResumption handle on 1011 or 9m30s scheduled reset)
- * 4. Memory Injection (Main Goal + memory.txt summary + last action)
- * 5. Fresh Compressed Screenshot frame
+ * - Initial connect (resetCount == 0): does NOT spam a fake resume prompt — stays clean and responsive.
+ * - Tracks the user's ACTUAL latest voice/text command in `activeGoal` + `lastAction` so if a
+ *   9m30s limit reset or GoAway happens, memory.txt restores the EXACT ongoing task without amnesia.
+ * - Prevents tight 5-second reconnect loops with backoff + single-flight reconnect guard.
  */
 class SessionLifecycleManager(
     private val scope: CoroutineScope,
@@ -24,19 +24,45 @@ class SessionLifecycleManager(
     private val onRequestFreshScreenshot: () -> Unit
 ) {
     private var resetTimerJob: Job? = null
+    private var reconnectJob: Job? = null
     private var lastResumptionHandle: String? = null
+    @Volatile
     private var activeGoal: String = ""
+    @Volatile
     private var lastAction: String = "प्रारंभ"
+    @Volatile
     private var resetCount: Int = 0
+    @Volatile
+    private var consecutiveErrors: Int = 0
+    @Volatile
     private var isRunning: Boolean = false
+    private val isReconnecting = AtomicBoolean(false)
 
     fun startSession(mainGoal: String, systemInstruction: String) {
         activeGoal = mainGoal
         lastAction = "नया सत्र प्रारंभ"
         resetCount = 0
+        consecutiveErrors = 0
         isRunning = true
+        isReconnecting.set(false)
         openConnection(systemInstruction, useResumptionHandle = false)
         scheduleProactiveReset(systemInstruction)
+    }
+
+    /** Records the user's real voice or text instruction so reconnects NEVER forget the ongoing task. */
+    fun recordUserGoal(goalText: String) {
+        val clean = goalText.trim()
+        if (clean.isNotEmpty()) {
+            activeGoal = clean
+            lastAction = "यूज़र कमांड: ${clean.take(120)}"
+        }
+    }
+
+    fun recordActionMilestone(actionSummary: String) {
+        val clean = actionSummary.trim()
+        if (clean.isNotEmpty()) {
+            lastAction = clean.take(160)
+        }
     }
 
     fun onResumptionHandleUpdated(handle: String) {
@@ -44,37 +70,54 @@ class SessionLifecycleManager(
     }
 
     fun onSetupComplete() {
-        val resumePrompt = memoryLogger.buildSessionResumePrompt(activeGoal, lastAction)
-        liveClient.sendTextInstruction(resumePrompt)
+        consecutiveErrors = 0
+        isReconnecting.set(false)
+        // ONLY inject memory.txt resume prompt on an actual reconnect/limit reset (resetCount > 0)!
+        if (resetCount > 0 && activeGoal.isNotBlank()) {
+            val resumePrompt = memoryLogger.buildSessionResumePrompt(activeGoal, lastAction)
+            liveClient.sendTextInstruction(resumePrompt)
+        }
         onRequestFreshScreenshot()
     }
 
     fun onGoAwayReceived(systemInstruction: String) {
         if (!isRunning) return
-        performAutoResumeCycle(
+        scheduleReconnect(
             systemInstruction = systemInstruction,
             isPoisoned1011 = false,
-            tryHandle = true
+            tryHandle = true,
+            delayMs = 500L
         )
     }
 
     fun onConnectionError(code: Int, isPoisoned1011: Boolean, systemInstruction: String) {
         if (!isRunning) return
         val currentModel = failover.selectLiveModel()
-        if (code == 429 || isPoisoned1011) {
+        if (code == 429 || code == 1007 || code == 1008 || isPoisoned1011) {
             failover.markModelRateLimitedOrFailed(currentModel)
         }
-        performAutoResumeCycle(
+        consecutiveErrors += 1
+        // Exponential backoff prevents tight reset loops
+        val backoffMs = when {
+            consecutiveErrors <= 1 -> 2_000L
+            consecutiveErrors == 2 -> 4_000L
+            else -> 8_000L
+        }
+        scheduleReconnect(
             systemInstruction = systemInstruction,
             isPoisoned1011 = true,
-            tryHandle = false
+            tryHandle = false,
+            delayMs = backoffMs
         )
     }
 
     fun stopSession() {
         isRunning = false
+        isReconnecting.set(false)
         resetTimerJob?.cancel()
         resetTimerJob = null
+        reconnectJob?.cancel()
+        reconnectJob = null
         lastResumptionHandle = null
         liveClient.closeCleanly()
     }
@@ -87,31 +130,41 @@ class SessionLifecycleManager(
             while (isRunning) {
                 delay(PROACTIVE_RESET_MS)
                 if (isRunning) {
-                    // Scheduled 9m30s reset always discards handle and starts fresh + memory.txt
-                    performAutoResumeCycle(
+                    // Scheduled 9m30s limit reset discards handle and resumes cleanly with memory.txt
+                    scheduleReconnect(
                         systemInstruction = systemInstruction,
                         isPoisoned1011 = false,
-                        tryHandle = false
+                        tryHandle = false,
+                        delayMs = 200L
                     )
                 }
             }
         }
     }
 
-    private fun performAutoResumeCycle(
+    private fun scheduleReconnect(
         systemInstruction: String,
         isPoisoned1011: Boolean,
-        tryHandle: Boolean
+        tryHandle: Boolean,
+        delayMs: Long
     ) {
-        resetCount += 1
-        // Step 1: Clean Close
-        liveClient.closeCleanly()
-        // Step 2: Explicit hint to release old screenshot buffers
-        if (isPoisoned1011 || !tryHandle) {
-            lastResumptionHandle = null
+        if (!isRunning) return
+        if (!isReconnecting.compareAndSet(false, true)) return
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            try {
+                if (delayMs > 0L) delay(delayMs)
+                if (!isRunning) return@launch
+                resetCount += 1
+                liveClient.closeCleanly()
+                if (isPoisoned1011 || !tryHandle) {
+                    lastResumptionHandle = null
+                }
+                openConnection(systemInstruction, useResumptionHandle = tryHandle && !isPoisoned1011)
+            } finally {
+                isReconnecting.set(false)
+            }
         }
-        // Step 3: Fresh handshake (Steps 4 & 5 trigger automatically in onSetupComplete)
-        openConnection(systemInstruction, useResumptionHandle = tryHandle && !isPoisoned1011)
     }
 
     private fun openConnection(systemInstruction: String, useResumptionHandle: Boolean) {

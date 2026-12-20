@@ -25,7 +25,6 @@ import com.gkhackter.aiagent.api.ModelFailoverManager
 import com.gkhackter.aiagent.api.SessionLifecycleManager
 import com.gkhackter.aiagent.api.SupabaseRealtimeBridge
 import com.gkhackter.aiagent.controller.FullDuplexAudioEngine
-import com.gkhackter.aiagent.controller.KillSwitchColorState
 import com.gkhackter.aiagent.data.TaskQueueEntity
 import com.gkhackter.aiagent.data.TaskQueueStatus
 import com.gkhackter.aiagent.security.SecurityGuardrail
@@ -40,14 +39,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import kotlin.random.Random
 
 /**
  * 24x7 Autonomous Foreground Service (`specialUse` type):
- * - Manual Live Voice / Text mode: unmuted mic, continuous live loop (NO fake 5s break),
- *   NO black overlay, NO WakeBridge alarm alert, NEVER locks phone when stopped!
+ * - Manual Live Voice / Text mode: unmuted mic, auto-mutes mic while AI speaks (zero self-echo!),
+ *   full loudspeaker output, continuous 3-7s screenshot stream WITHOUT resetting session,
+ *   resets ONLY on 9m30s limit / GoAway / genuine error with Zero-Amnesia memory.txt restore.
  * - Unattended Scheduled mode: WakeBridge + 0% Black Overlay + muted mic + FIFO queue + Auto-Sleep on empty queue.
- * - Real tool execution (open_app, tap, swipe, type_text, press_back, press_home, read_screen, update_memory,
- *   pause_for_human, task_complete) with mandatory sendToolResponse() and Hindi milestone narration.
  */
 class AgentForegroundService : Service() {
 
@@ -105,7 +104,6 @@ class AgentForegroundService : Service() {
                 override fun deactivateOverlayAndSleepDevice() {
                     stopActiveLiveTransport()
                     releaseCpuWakeLock()
-                    // Auto-sleep ONLY runs at the end of an unattended scheduled FIFO drain
                     AgentAccessibilityService.instance?.lockScreenAutoSleep()
                     AgentRuntimeState.setState(
                         LiveConnectionState.DISCONNECTED,
@@ -172,6 +170,7 @@ class AgentForegroundService : Service() {
                 val text = intent.getStringExtra(EXTRA_TASK_PROMPT).orEmpty()
                 if (text.isNotBlank()) {
                     AgentRuntimeState.addFeedItem(FeedItemType.USER_TEXT, text)
+                    activeLifecycleManager?.recordUserGoal(text)
                     val client = activeLiveClient
                     if (client != null && client.isReady()) {
                         AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "कमांड भेजा गया...")
@@ -253,7 +252,6 @@ class AgentForegroundService : Service() {
         AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "🔌 $selectedModel से कनेक्ट हो रहा है...")
 
         if (!isUnattendedSchedule) {
-            // Manual mode: show sleek live status pill (NEVER black overlay, NEVER WakeBridge!)
             AgentAccessibilityService.instance?.showFloatingPill("कनेक्ट हो रहा है...")
         }
 
@@ -263,37 +261,58 @@ class AgentForegroundService : Service() {
             append("आप GK AI एजेंट हैं—$userName का पर्सनल Android असिस्टेंट। ")
             append("हमेशा सरल, संक्षिप्त हिंदी में बोलें। हर सेकंड स्पैम न करें, लेकिन हर ज़रूरी माइलस्टोन पर छोटा अपडेट दें ")
             append("(जैसे 'Instagram खोल रहा हूँ', 'सर्च बॉक्स पर टैप किया', 'काम पूरा हो गया')। ")
+            append("हर कुछ सेकंड में आने वाले स्क्रीनशॉट का उपयोग करके स्क्रीन देखकर काम आगे बढ़ाएँ। ")
             append("किसी भी ऐप को खोलने के लिए open_app टूल, स्क्रीन पढ़ने के लिए read_screen, टैप के लिए tap, और ")
             append("Captcha/OTP/भुगतान दिखने पर तुरंत pause_for_human टूल कॉल करें।")
         }
 
         val liveClient = GeminiLiveClient(object : GeminiLiveListener {
             override fun onSetupComplete() {
+                val activeNow = failover.selectLiveModel()
                 AgentRuntimeState.setState(
                     LiveConnectionState.CONNECTED_LISTENING,
                     if (isUnattendedSchedule) "शेड्यूल सक्रिय: $title" else "लाइव • सुन रहा हूँ",
-                    model = selectedModel
+                    model = activeNow
                 )
-                AgentRuntimeState.addFeedItem(
-                    FeedItemType.ACTION_MILESTONE,
-                    "✅ Gemini Live जुड़ गया! अब बोलें या कमांड दें।"
-                )
+                val isFirstConnect = (activeLifecycleManager?.getResetCount() ?: 0) == 0
+                if (isFirstConnect) {
+                    AgentRuntimeState.addFeedItem(
+                        FeedItemType.ACTION_MILESTONE,
+                        "✅ Gemini Live जुड़ गया! अब बोलें या कमांड दें।"
+                    )
+                } else {
+                    AgentRuntimeState.addFeedItem(
+                        FeedItemType.ACTION_MILESTONE,
+                        "🔄 सेशन लिमिट रीसेट पूरा — मेमोरी से काम जारी।"
+                    )
+                }
                 AgentAccessibilityService.instance?.updateFloatingPill(
                     if (isUnattendedSchedule) title else "लाइव • सुन रहा हूँ"
                 )
                 activeLifecycleManager?.onSetupComplete()
-                if (initialPrompt.isNotBlank()) {
+                if (isFirstConnect && initialPrompt.isNotBlank()) {
                     activeLiveClient?.sendTextInstruction(initialPrompt)
                 }
             }
 
             override fun onAudioOutputPcm24k(pcmBytes: ByteArray) {
-                AgentRuntimeState.setState(LiveConnectionState.AI_SPEAKING, "AI बोल रहा है...")
+                AgentRuntimeState.setState(LiveConnectionState.AI_SPEAKING, "AI बोल रहा है (माइक ऑटो-म्यूट)...")
                 activeAudioEngine?.playPcm24k(pcmBytes)
+            }
+
+            override fun onTurnComplete() {
+                // Once AI finishes its turn (and audio tail drains), status returns to listening
+                if (activeAudioEngine?.isAiSpeaking() != true) {
+                    AgentRuntimeState.setState(
+                        LiveConnectionState.CONNECTED_LISTENING,
+                        if (isUnattendedSchedule) "शेड्यूल सक्रिय: $title" else "लाइव • सुन रहा हूँ"
+                    )
+                }
             }
 
             override fun onUserTranscript(text: String) {
                 AgentRuntimeState.addFeedItem(FeedItemType.USER_VOICE, text)
+                activeLifecycleManager?.recordUserGoal(text)
             }
 
             override fun onAssistantTranscript(text: String) {
@@ -308,11 +327,11 @@ class AgentForegroundService : Service() {
 
             override fun onInterrupted() {
                 activeAudioEngine?.flushOutputOnBargeIn()
-                AgentRuntimeState.setState(LiveConnectionState.CONNECTED_LISTENING, "सुन रहा हूँ...")
+                AgentRuntimeState.setState(LiveConnectionState.CONNECTED_LISTENING, "लाइव • सुन रहा हूँ")
             }
 
             override fun onGoAway(timeLeft: String) {
-                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "🔄 सेशन रीफ्रेश हो रहा है (Zero-Amnesia)...")
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "🔄 सेशन सीमा पास ($timeLeft) — Zero-Amnesia रीसेट...")
                 activeLifecycleManager?.onGoAwayReceived(systemPrompt)
             }
 
@@ -336,18 +355,26 @@ class AgentForegroundService : Service() {
             }
 
             override fun onClosed(code: Int, reason: String) {
-                if (!completionSignal.isCompleted && code == 1000) {
+                if (!completionSignal.isCompleted && code == 1000 && activeLifecycleManager == null) {
                     completionSignal.complete(TaskQueueStatus.COMPLETED to "सेशन समाप्त")
                 }
             }
         })
         activeLiveClient = liveClient
 
-        // CRITICAL FIX: Manual voice session starts UNMUTED so user's voice reaches Gemini Live!
-        // Unattended scheduled runs start MUTED to save ~1,920 audio tokens/min.
-        val audioEngine = FullDuplexAudioEngine(serviceScope) { pcm ->
-            liveClient.sendPcmAudio16k(pcm)
-        }.apply {
+        // Full-volume loudspeaker + Auto-mute mic whenever AI speaks (zero self-echo!)
+        val audioEngine = FullDuplexAudioEngine(
+            scope = serviceScope,
+            onPcmChunk16k = { pcm -> liveClient.sendPcmAudio16k(pcm) },
+            onAutoMuteChanged = { aiSpeaking ->
+                if (!aiSpeaking && liveClient.isReady()) {
+                    AgentRuntimeState.setState(
+                        LiveConnectionState.CONNECTED_LISTENING,
+                        if (isUnattendedSchedule) "शेड्यूल सक्रिय: $title" else "लाइव • सुन रहा हूँ"
+                    )
+                }
+            }
+        ).apply {
             start(startUnmuted = !isUnattendedSchedule)
         }
         activeAudioEngine = audioEngine
@@ -366,19 +393,25 @@ class AgentForegroundService : Service() {
             }
         )
         activeLifecycleManager = lifecycle
-        lifecycle.startSession(initialPrompt.ifBlank { title }, systemPrompt)
+        lifecycle.startSession(initialPrompt, systemPrompt)
 
-        // Periodic screenshot + guardrail watchdog loop (NO fake 5s break!)
+        // Continuous 3-7s randomized screenshot + guardrail loop (NEVER resets session!)
         val monitorJob = serviceScope.launch {
             val deadlineMs = System.currentTimeMillis() + (maxDurationMinutes.coerceAtLeast(1) * 60_000L)
             while (isActive && !completionSignal.isCompleted && System.currentTimeMillis() < deadlineMs) {
-                delay(5_000L)
+                // 3-7s randomized cadence per blueprint (avg ~5s)
+                delay(Random.nextLong(3_500L, 6_500L))
                 if (completionSignal.isCompleted) break
                 val a11y = AgentAccessibilityService.instance
                 if (a11y != null && liveClient.isReady()) {
+                    val activePkg = try {
+                        a11y.rootInActiveWindow?.packageName?.toString()
+                    } catch (_: Throwable) {
+                        null
+                    }
                     val screenText = a11y.readVisibleScreenText()
                     val guard = SecurityGuardrail.evaluateScreenAndAction(
-                        packageName = a11y.rootInActiveWindow?.packageName?.toString(),
+                        packageName = activePkg,
                         visibleText = screenText,
                         setupCompleted = app.securePrefs.setupCompleted
                     )
@@ -390,7 +423,7 @@ class AgentForegroundService : Service() {
                             completionSignal.complete(TaskQueueStatus.NEEDS_HUMAN_REVIEW to guard.reason)
                             break
                         }
-                    } else if (app.securePrefs.mode1Enabled || isUnattendedSchedule) {
+                    } else if ((app.securePrefs.mode1Enabled || isUnattendedSchedule) && audioEngine.isAiSpeaking().not()) {
                         a11y.captureCompressedScreenshot(384) { jpeg ->
                             if (jpeg != null) liveClient.sendCompressedScreenshot(jpeg)
                         }
@@ -408,7 +441,6 @@ class AgentForegroundService : Service() {
             monitorJob.cancel()
             stopActiveLiveTransport()
             if (!isUnattendedSchedule) {
-                // Manual mode NEVER locks the phone — just hides the floating pill!
                 AgentAccessibilityService.instance?.hideAllOverlays()
                 AgentRuntimeState.setState(LiveConnectionState.DISCONNECTED, "तैयार है • बोलें या लिखकर काम दें")
             }
@@ -429,6 +461,7 @@ class AgentForegroundService : Service() {
             "open_app" -> {
                 val appName = call.args.optString("app_name", "")
                 val milestone = "📱 $appName खोल रहा हूँ..."
+                activeLifecycleManager?.recordActionMilestone(milestone)
                 AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, milestone)
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, milestone)
                 a11y?.updateFloatingPill(milestone)
@@ -447,6 +480,7 @@ class AgentForegroundService : Service() {
                 val x = call.args.optInt("x", 500) / 1000f * resources.displayMetrics.widthPixels
                 val y = call.args.optInt("y", 500) / 1000f * resources.displayMetrics.heightPixels
                 val milestone = "👆 $label"
+                activeLifecycleManager?.recordActionMilestone(milestone)
                 AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, milestone)
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, milestone)
                 a11y?.updateFloatingPill(milestone)
@@ -457,6 +491,7 @@ class AgentForegroundService : Service() {
                 val label = call.args.optString("label", "स्क्रॉल कर रहा हूँ")
                 val w = resources.displayMetrics.widthPixels
                 val h = resources.displayMetrics.heightPixels
+                activeLifecycleManager?.recordActionMilestone("↕️ $label")
                 AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "↕️ $label")
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "↕️ $label")
                 a11y?.updateFloatingPill(label)
@@ -470,15 +505,18 @@ class AgentForegroundService : Service() {
             }
             "type_text" -> {
                 val txt = call.args.optString("text", "")
+                activeLifecycleManager?.recordActionMilestone("⌨️ टाइप: ${txt.take(30)}")
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "⌨️ टाइप कर रहा हूँ: ${txt.take(30)}")
                 val ok = a11y?.typeTextIntoFocusedNode(txt) ?: false
                 responseJson.put("ok", ok)
             }
             "press_back" -> {
+                activeLifecycleManager?.recordActionMilestone("⬅️ बैक बटन")
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "⬅️ बैक बटन दबाया")
                 responseJson.put("ok", a11y?.pressBackGlobal() ?: false)
             }
             "press_home" -> {
+                activeLifecycleManager?.recordActionMilestone("🏠 होम स्क्रीन")
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "🏠 होम स्क्रीन पर गया")
                 responseJson.put("ok", a11y?.pressHomeGlobal() ?: false)
             }
@@ -491,6 +529,7 @@ class AgentForegroundService : Service() {
                 val next = call.args.optString("next_action", "")
                 val saved = call.args.optString("saved_data", "")
                 GkAiAgentApp.instance.memoryLogger.updateMemory(queueId, goal, step, next, saved)
+                activeLifecycleManager?.recordActionMilestone(step)
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "🧠 मेमोरी सेव: $step")
                 responseJson.put("ok", true)
             }
@@ -514,7 +553,6 @@ class AgentForegroundService : Service() {
             else -> responseJson.put("ok", false).put("error", "Unknown tool: ${call.name}")
         }
 
-        // CRITICAL: Always send toolResponse back to Gemini Live so multi-step loops continue!
         activeLiveClient?.sendToolResponse(call.id, call.name, responseJson)
         AgentRuntimeState.setState(LiveConnectionState.CONNECTED_LISTENING, "लाइव • सुन रहा हूँ")
     }
