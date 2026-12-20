@@ -68,7 +68,7 @@ class InternalNotesVault(context: Context) {
 
     private fun sanitizeFileName(raw: String): String {
         return raw.trim()
-            .replace(Regex("[\\\\/:*?\"<>|\s]+"), "_")
+            .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
             .trim('_')
             .take(48)
             .ifBlank { "Jarvis_Note" }
