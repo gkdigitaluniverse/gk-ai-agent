@@ -14,6 +14,9 @@ class RescheduleWorker(
 
     override suspend fun doWork(): Result {
         val dao = GkAiAgentApp.instance.database.agentDao()
+        // Recover any orphaned RUNNING tasks left behind by a reboot or unexpected kill
+        dao.resetOrphanedRunningTasks()
+
         val enabled = dao.getEnabledSchedules()
         val now = System.currentTimeMillis()
 

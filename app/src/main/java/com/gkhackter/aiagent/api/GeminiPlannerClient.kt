@@ -1,5 +1,6 @@
 package com.gkhackter.aiagent.api
 
+import com.gkhackter.aiagent.agent.AgentRuntimeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -20,15 +21,18 @@ data class PlannerStep(
 data class ApiTestResult(
     val success: Boolean,
     val modelUsed: String,
-    val message: String
+    val message: String,
+    val statusCode: Int = 200
 )
 
 /**
  * Manager/Planner REST client using configurable Flash-Lite failover chain
- * (gemini-3.5-flash-lite -> gemini-3.1-flash-lite -> gemini-helium).
+ * (gemini-3.5-flash-lite -> gemini-3.1-flash-lite -> gemini-helium)
+ * plus automatic Multi-Account API Key Pool rotation on 429/401/403/5xx.
  */
 class GeminiPlannerClient(
-    private val failover: ModelFailoverManager
+    private val failover: ModelFailoverManager,
+    private val keyPool: ApiKeyPoolManager? = null
 ) {
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -37,7 +41,7 @@ class GeminiPlannerClient(
 
     suspend fun verifyApiKey(apiKey: String): ApiTestResult = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
-            return@withContext ApiTestResult(false, "", "कृपया पहले अपनी Gemini API Key दर्ज करें।")
+            return@withContext ApiTestResult(false, "", "कृपया पहले अपनी Gemini API Key दर्ज करें।", 0)
         }
         val model = failover.selectPlannerModel()
         val url = "https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey.trim()}"
@@ -45,13 +49,13 @@ class GeminiPlannerClient(
         try {
             httpClient.newCall(request).execute().use { resp ->
                 if (resp.isSuccessful) {
-                    ApiTestResult(true, model, "कनेक्शन सफल! API Key सत्यापित है।")
+                    ApiTestResult(true, model, "कनेक्शन सफल! API Key सत्यापित है।", resp.code)
                 } else {
-                    ApiTestResult(false, model, "API त्रुटि (${resp.code}): कृपया अपनी Key जाँचें।")
+                    ApiTestResult(false, model, "API त्रुटि (${resp.code}): कृपया अपनी Key जाँचें।", resp.code)
                 }
             }
         } catch (t: Throwable) {
-            ApiTestResult(false, model, "नेटवर्क त्रुटि: ${t.message ?: "कनेक्शन असफल"}")
+            ApiTestResult(false, model, "नेटवर्क त्रुटि: ${t.message ?: "कनेक्शन असफल"}", -1)
         }
     }
 
@@ -59,13 +63,10 @@ class GeminiPlannerClient(
         apiKey: String,
         sandboxMessage: String
     ): List<PlannerStep> = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank() || sandboxMessage.isBlank()) return@withContext emptyList()
-
-        val model = failover.selectPlannerModel()
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${apiKey.trim()}"
+        if (sandboxMessage.isBlank()) return@withContext emptyList()
 
         val prompt = """
-            नीचे दिए गए Gemini सैंडबॉक्स निर्देश को क्रमबद्ध Android ब्राउज़र/ऐप चरणों के JSON array में बदलें।
+            नीचे दिए गए निर्देश को क्रमबद्ध Android ब्राउज़र/ऐप चरणों के JSON array में बदलें।
             प्रत्येक आइटम में ये फ़ील्ड हों: stepIndex (int), targetApp (string), instruction (string), verifyCondition (string).
             केवल शुद्ध JSON array लौटाएँ।
             निर्देश:
@@ -85,24 +86,52 @@ class GeminiPlannerClient(
             JSONObject().put("responseMimeType", "application/json")
         )
 
-        val request = Request.Builder()
-            .url(url)
-            .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
-            .build()
+        val maxAttempts = 4
+        for (attempt in 0 until maxAttempts) {
+            val selectedEntry = keyPool?.selectActiveKey()
+            val effectiveKey = selectedEntry?.apiKey ?: apiKey.trim()
+            if (effectiveKey.isBlank()) return@withContext emptyList()
 
-        try {
-            httpClient.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    if (resp.code == 429 || resp.code >= 500) {
-                        failover.markModelRateLimitedOrFailed(model)
+            val model = failover.selectPlannerModel()
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$effectiveKey"
+            val request = Request.Builder()
+                .url(url)
+                .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+
+            try {
+                httpClient.newCall(request).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        keyPool?.markKeySuccess(selectedEntry?.id)
+                        val raw = resp.body?.string().orEmpty()
+                        recordRestTokens(raw)
+                        return@withContext parseStepsFromResponse(raw)
+                    } else {
+                        if (resp.code == 429 || resp.code == 401 || resp.code == 403) {
+                            keyPool?.markKeyFailed(selectedEntry?.id, resp.code, "Planner HTTP ${resp.code}")
+                        }
+                        if (resp.code == 429 || resp.code >= 500) {
+                            failover.markModelRateLimitedOrFailed(model)
+                        }
                     }
-                    return@withContext emptyList()
                 }
-                val raw = resp.body?.string().orEmpty()
-                parseStepsFromResponse(raw)
+            } catch (_: Throwable) {
+                failover.markModelRateLimitedOrFailed(model)
+            }
+        }
+        emptyList()
+    }
+
+    private fun recordRestTokens(rawResponseJson: String) {
+        try {
+            val total = JSONObject(rawResponseJson)
+                .optJSONObject("usageMetadata")
+                ?.optLong("totalTokenCount", 0L) ?: 0L
+            if (total > 0L) {
+                failover.recordTokenUsage(total)
+                AgentRuntimeState.addTokensUsed(total)
             }
         } catch (_: Throwable) {
-            emptyList()
         }
     }
 

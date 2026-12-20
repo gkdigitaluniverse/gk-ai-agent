@@ -17,6 +17,14 @@ enum class LiveConnectionState {
     ERROR
 }
 
+enum class JarvisVisualState {
+    CONNECTED_LISTENING,  // Blue-Cyan pulse
+    THINKING_ACTING,      // Purple-Gold spin
+    SPEAKING,             // Emerald Green wave
+    PAUSED_MUTED,         // Slate Gray
+    TAMPER_ALERT          // Crimson Red pulse
+}
+
 enum class FeedItemType {
     USER_VOICE,
     USER_TEXT,
@@ -32,14 +40,24 @@ data class AgentFeedItem(
     val timestamp: String = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
 )
 
+data class MissionStepUi(
+    val stepOrder: Int,
+    val instruction: String,
+    val status: String, // PENDING, IN_PROGRESS, DONE, SKIPPED, BLOCKED
+    val resultNote: String = ""
+)
+
 /**
  * Single real-time reactive state bus bridging AgentForegroundService, GeminiLiveClient,
- * AgentAccessibilityService, Floating Pill, and Jetpack Compose UI.
+ * AgentAccessibilityService, Jarvis Floating Overlay, and Jetpack Compose UI.
  */
 object AgentRuntimeState {
 
     private val _connectionState = MutableStateFlow(LiveConnectionState.DISCONNECTED)
     val connectionState: StateFlow<LiveConnectionState> = _connectionState.asStateFlow()
+
+    private val _visualState = MutableStateFlow(JarvisVisualState.PAUSED_MUTED)
+    val visualState: StateFlow<JarvisVisualState> = _visualState.asStateFlow()
 
     private val _statusBanner = MutableStateFlow("तैयार है • बोलें या लिखकर काम दें")
     val statusBanner: StateFlow<String> = _statusBanner.asStateFlow()
@@ -47,14 +65,41 @@ object AgentRuntimeState {
     private val _activeModel = MutableStateFlow("")
     val activeModel: StateFlow<String> = _activeModel.asStateFlow()
 
+    private val _activeKeyLabel = MutableStateFlow("")
+    val activeKeyLabel: StateFlow<String> = _activeKeyLabel.asStateFlow()
+
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
     private val _isMicMuted = MutableStateFlow(false)
     val isMicMuted: StateFlow<Boolean> = _isMicMuted.asStateFlow()
 
+    private val _isSilentLibraryMode = MutableStateFlow(false)
+    val isSilentLibraryMode: StateFlow<Boolean> = _isSilentLibraryMode.asStateFlow()
+
+    private val _isAntiTheftEnabled = MutableStateFlow(true)
+    val isAntiTheftEnabled: StateFlow<Boolean> = _isAntiTheftEnabled.asStateFlow()
+
+    private val _selectedVoiceName = MutableStateFlow("Charon")
+    val selectedVoiceName: StateFlow<String> = _selectedVoiceName.asStateFlow()
+
     private val _isSessionActive = MutableStateFlow(false)
     val isSessionActive: StateFlow<Boolean> = _isSessionActive.asStateFlow()
+
+    private val _liveCaption = MutableStateFlow("")
+    val liveCaption: StateFlow<String> = _liveCaption.asStateFlow()
+
+    private val _currentStepLabel = MutableStateFlow("")
+    val currentStepLabel: StateFlow<String> = _currentStepLabel.asStateFlow()
+
+    private val _audioAmplitude = MutableStateFlow(0f)
+    val audioAmplitude: StateFlow<Float> = _audioAmplitude.asStateFlow()
+
+    private val _totalTokensUsed = MutableStateFlow(0L)
+    val totalTokensUsed: StateFlow<Long> = _totalTokensUsed.asStateFlow()
+
+    private val _missionSteps = MutableStateFlow<List<MissionStepUi>>(emptyList())
+    val missionSteps: StateFlow<List<MissionStepUi>> = _missionSteps.asStateFlow()
 
     private val _feed = MutableStateFlow<List<AgentFeedItem>>(emptyList())
     val feed: StateFlow<List<AgentFeedItem>> = _feed.asStateFlow()
@@ -76,26 +121,97 @@ object AgentRuntimeState {
             LiveConnectionState.EXECUTING_ACTION,
             LiveConnectionState.PAUSED_NEEDS_HUMAN
         )
+        _visualState.value = when (state) {
+            LiveConnectionState.CONNECTED_LISTENING ->
+                if (_isMicMuted.value) JarvisVisualState.PAUSED_MUTED else JarvisVisualState.CONNECTED_LISTENING
+            LiveConnectionState.CONNECTING,
+            LiveConnectionState.EXECUTING_ACTION -> JarvisVisualState.THINKING_ACTING
+            LiveConnectionState.AI_SPEAKING -> JarvisVisualState.SPEAKING
+            LiveConnectionState.PAUSED_NEEDS_HUMAN -> JarvisVisualState.TAMPER_ALERT
+            LiveConnectionState.ERROR -> JarvisVisualState.TAMPER_ALERT
+            LiveConnectionState.DISCONNECTED -> JarvisVisualState.PAUSED_MUTED
+        }
+    }
+
+    fun setVisualStateOverride(state: JarvisVisualState) {
+        _visualState.value = state
     }
 
     fun setMicMuted(muted: Boolean) {
         _isMicMuted.value = muted
+        if (_connectionState.value == LiveConnectionState.CONNECTED_LISTENING) {
+            _visualState.value = if (muted) JarvisVisualState.PAUSED_MUTED else JarvisVisualState.CONNECTED_LISTENING
+        }
+    }
+
+    fun setActiveKeyLabel(label: String) {
+        _activeKeyLabel.value = label
+    }
+
+    fun setSilentLibraryMode(enabled: Boolean) {
+        _isSilentLibraryMode.value = enabled
+    }
+
+    fun setAntiTheftEnabled(enabled: Boolean) {
+        _isAntiTheftEnabled.value = enabled
+    }
+
+    fun setSelectedVoiceName(voice: String) {
+        _selectedVoiceName.value = voice
+    }
+
+    fun updateLiveCaption(caption: String, append: Boolean = false) {
+        val clean = caption.trim()
+        if (clean.isEmpty()) return
+        _liveCaption.value = if (append && _liveCaption.value.isNotBlank()) {
+            ("${_liveCaption.value} $clean").takeLast(160)
+        } else {
+            clean.takeLast(160)
+        }
+    }
+
+    fun clearLiveCaption() {
+        _liveCaption.value = ""
+    }
+
+    fun setCurrentStepLabel(label: String) {
+        _currentStepLabel.value = label.trim().take(80)
+    }
+
+    fun setAudioAmplitude(level: Float) {
+        _audioAmplitude.value = level.coerceIn(0f, 1f)
+    }
+
+    fun addTokensUsed(tokens: Long) {
+        if (tokens > 0) _totalTokensUsed.value += tokens
+    }
+
+    fun setMissionSteps(steps: List<MissionStepUi>) {
+        _missionSteps.value = steps
     }
 
     fun addFeedItem(type: FeedItemType, text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         val current = _feed.value
-        // Merge streaming AI transcript chunks cleanly instead of spamming separate bubbles
         if (type == FeedItemType.AI_REPLY && current.isNotEmpty() && current.last().type == FeedItemType.AI_REPLY) {
             val updatedLast = current.last().copy(text = (current.last().text + " " + clean).trim())
             _feed.value = (current.dropLast(1) + updatedLast).takeLast(60)
+            updateLiveCaption(updatedLast.text, append = false)
         } else {
             _feed.value = (current + AgentFeedItem(type = type, text = clean)).takeLast(60)
+            if (type == FeedItemType.AI_REPLY) {
+                updateLiveCaption(clean, append = false)
+            } else if (type == FeedItemType.ACTION_MILESTONE) {
+                setCurrentStepLabel(clean)
+            }
         }
     }
 
     fun clearFeed() {
         _feed.value = emptyList()
+        _liveCaption.value = ""
+        _currentStepLabel.value = ""
+        _missionSteps.value = emptyList()
     }
 }

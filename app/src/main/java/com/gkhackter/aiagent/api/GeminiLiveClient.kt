@@ -34,11 +34,12 @@ interface GeminiLiveListener {
 }
 
 /**
- * Official Gemini Live API BidiGenerateContent WebSocket client.
- * - Handles BOTH text AND binary UTF-8 WebSocket frames.
- * - Automatically uses `mediaChunks` for 2.5-series Live models and `audio`/`video` fields for 3.x/4.x Live models
- *   so 5-second screenshots NEVER trigger 1007 Invalid Argument disconnects!
- * - Tightened VAD (prefixPaddingMs=200, silenceDurationMs=300) for snappier voice responses.
+ * Official Gemini Live API BidiGenerateContent WebSocket client (Jarvis v3.0):
+ * - Supports prebuilt Jarvis voice selection (Charon, Fenrir, Puck, Aoede, Kore) via speechConfig.
+ * - Exposes `task_complete` ONLY in unattended scheduled mode so manual live sessions NEVER close
+ *   prematurely after a single step like opening an app.
+ * - Supports 3-layer persistent memory tools (`remember_fact`, `plan_mission`, `update_mission_step`, `update_memory`).
+ * - Handles BOTH text AND binary UTF-8 WebSocket frames and model-specific realtimeInput fields.
  * - Keeps contextWindowCompression OFF (prevents known 1011 audio+video disconnect bug).
  */
 class GeminiLiveClient(
@@ -59,7 +60,9 @@ class GeminiLiveClient(
         apiKey: String,
         modelId: String,
         systemInstruction: String,
-        resumptionHandle: String? = null
+        resumptionHandle: String? = null,
+        voiceName: String = "Charon",
+        allowTaskCompleteTool: Boolean = false
     ) {
         closeCleanly()
         setupDone.set(false)
@@ -71,7 +74,13 @@ class GeminiLiveClient(
 
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                val setupPayload = buildSetupPayload(modelId, systemInstruction, resumptionHandle)
+                val setupPayload = buildSetupPayload(
+                    modelId = modelId,
+                    systemInstruction = systemInstruction,
+                    resumptionHandle = resumptionHandle,
+                    voiceName = voiceName,
+                    allowTaskCompleteTool = allowTaskCompleteTool
+                )
                 webSocket.send(setupPayload.toString())
             }
 
@@ -79,7 +88,6 @@ class GeminiLiveClient(
                 handleServerMessage(text)
             }
 
-            // CRITICAL: Gemini Live WebSocket sends JSON payloads as Binary UTF-8 frames!
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                 handleServerMessage(bytes.utf8())
             }
@@ -197,15 +205,27 @@ class GeminiLiveClient(
     private fun buildSetupPayload(
         modelId: String,
         systemInstruction: String,
-        resumptionHandle: String?
+        resumptionHandle: String?,
+        voiceName: String,
+        allowTaskCompleteTool: Boolean
     ): JSONObject {
         val modelResource = if (modelId.startsWith("models/")) modelId else "models/$modelId"
+        val generationConfig = JSONObject()
+            .put("responseModalities", JSONArray().put("AUDIO"))
+            .put(
+                "speechConfig",
+                JSONObject().put(
+                    "voiceConfig",
+                    JSONObject().put(
+                        "prebuiltVoiceConfig",
+                        JSONObject().put("voiceName", voiceName.ifBlank { "Charon" })
+                    )
+                )
+            )
+
         val setup = JSONObject()
             .put("model", modelResource)
-            .put(
-                "generationConfig",
-                JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
-            )
+            .put("generationConfig", generationConfig)
             .put("inputAudioTranscription", JSONObject())
             .put("outputAudioTranscription", JSONObject())
             .put(
@@ -225,7 +245,12 @@ class GeminiLiveClient(
                         .put("silenceDurationMs", 300)
                 )
             )
-            .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", buildToolDeclarations())))
+            .put(
+                "tools",
+                JSONArray().put(
+                    JSONObject().put("functionDeclarations", buildToolDeclarations(allowTaskCompleteTool))
+                )
+            )
 
         if (!resumptionHandle.isNullOrBlank()) {
             setup.put("sessionResumption", JSONObject().put("handle", resumptionHandle))
@@ -234,7 +259,7 @@ class GeminiLiveClient(
         return JSONObject().put("setup", setup)
     }
 
-    private fun buildToolDeclarations(): JSONArray {
+    private fun buildToolDeclarations(allowTaskCompleteTool: Boolean): JSONArray {
         fun decl(name: String, description: String, props: JSONObject, required: List<String>): JSONObject {
             val reqArr = JSONArray()
             required.forEach { reqArr.put(it) }
@@ -250,11 +275,11 @@ class GeminiLiveClient(
                 )
         }
 
-        return JSONArray()
+        val arr = JSONArray()
             .put(
                 decl(
                     "open_app",
-                    "Launch an installed Android app by display name (e.g. Instagram, YouTube, Chrome, WhatsApp, Gemini) or package name",
+                    "Launch an installed Android app by display name (e.g. Chrome, YouTube, WhatsApp, Gemini) or package name",
                     JSONObject().put("app_name", JSONObject().put("type", "STRING")),
                     listOf("app_name")
                 )
@@ -317,6 +342,38 @@ class GeminiLiveClient(
             )
             .put(
                 decl(
+                    "remember_fact",
+                    "Save a permanent user fact, preference, or project detail into long-term Room memory across all future sessions",
+                    JSONObject()
+                        .put("fact_key", JSONObject().put("type", "STRING"))
+                        .put("fact_value", JSONObject().put("type", "STRING"))
+                        .put("category", JSONObject().put("type", "STRING")),
+                    listOf("fact_key", "fact_value")
+                )
+            )
+            .put(
+                decl(
+                    "plan_mission",
+                    "Create a multi-step checklist for a long task so progress survives resets and displays live on screen",
+                    JSONObject()
+                        .put("title", JSONObject().put("type", "STRING"))
+                        .put("steps_csv", JSONObject().put("type", "STRING")),
+                    listOf("title", "steps_csv")
+                )
+            )
+            .put(
+                decl(
+                    "update_mission_step",
+                    "Update status of a numbered step in the active multi-step mission (DONE, IN_PROGRESS, SKIPPED, BLOCKED)",
+                    JSONObject()
+                        .put("step_order", JSONObject().put("type", "INTEGER"))
+                        .put("status", JSONObject().put("type", "STRING"))
+                        .put("note", JSONObject().put("type", "STRING")),
+                    listOf("step_order", "status")
+                )
+            )
+            .put(
+                decl(
                     "update_memory",
                     "Save milestone to local Room DB and memory.txt",
                     JSONObject()
@@ -334,14 +391,18 @@ class GeminiLiveClient(
                     listOf("reason")
                 )
             )
-            .put(
+
+        if (allowTaskCompleteTool) {
+            arr.put(
                 decl(
                     "task_complete",
-                    "Mark the current scheduled task as finished with a concise Hindi summary",
+                    "Call ONLY after EVERY scheduled subtask is completed and verified on screen",
                     JSONObject().put("summary", JSONObject().put("type", "STRING")),
                     listOf("summary")
                 )
             )
+        }
+        return arr
     }
 
     private fun handleServerMessage(rawJson: String) {

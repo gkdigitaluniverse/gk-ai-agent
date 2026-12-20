@@ -1,6 +1,8 @@
 package com.gkhackter.aiagent.data
 
 import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 enum class RecurrenceType {
@@ -17,6 +19,7 @@ enum class TaskQueueStatus {
     QUEUED,
     RUNNING,
     PAUSED_NEEDS_HUMAN,
+    PAUSED_TAMPER_LOCK,
     NEEDS_HUMAN_REVIEW,
     COMPLETED,
     FAILED
@@ -66,5 +69,83 @@ data class AgentMemoryEntity(
     val progressLog: String,
     val lastAction: String,
     val resetCount: Int = 0,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Layer 1 Persistent Memory: Durable cross-session user profile, preferences, and project facts.
+ */
+@Entity(
+    tableName = "user_memory_facts",
+    indices = [Index(value = ["factKey"], unique = true)]
+)
+data class UserMemoryFactEntity(
+    @PrimaryKey(autoGenerate = true)
+    val factId: Long = 0,
+    val factKey: String,
+    val category: String = "PREFERENCE", // PROFILE, PREFERENCE, PROJECT, WORKFLOW
+    val factValue: String,
+    val confidence: Float = 1.0f,
+    val source: String = "agent",
+    val isPinned: Boolean = false,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Layer 2 Persistent Memory: Active multi-step mission state surviving resets and restarts.
+ */
+@Entity(tableName = "mission_missions")
+data class MissionChecklistEntity(
+    @PrimaryKey(autoGenerate = true)
+    val missionId: Long = 0,
+    val queueId: Long = 0L,
+    val title: String,
+    val mainGoal: String,
+    val status: String = "ACTIVE", // ACTIVE, PAUSED_HUMAN, PAUSED_TAMPER, COMPLETED, FAILED
+    val currentStepIndex: Int = 0,
+    val resetCount: Int = 0,
+    val lastAction: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "mission_steps",
+    foreignKeys = [
+        ForeignKey(
+            entity = MissionChecklistEntity::class,
+            parentColumns = ["missionId"],
+            childColumns = ["missionId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("missionId")]
+)
+data class MissionStepEntity(
+    @PrimaryKey(autoGenerate = true)
+    val stepId: Long = 0,
+    val missionId: Long,
+    val stepOrder: Int,
+    val instruction: String,
+    val status: String = "PENDING", // PENDING, IN_PROGRESS, DONE, SKIPPED, BLOCKED
+    val resultNote: String = "",
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Layer 3 Persistent Memory: Rolling conversation summary + last 6 verbatim turns persisted across restarts.
+ */
+@Entity(
+    tableName = "session_summaries",
+    indices = [Index(value = ["sessionKey"], unique = true)]
+)
+data class SessionSummaryEntity(
+    @PrimaryKey(autoGenerate = true)
+    val summaryId: Long = 0,
+    val sessionKey: String, // "manual_global" or "queue_<id>"
+    val rollingSummary: String,
+    val recentTurnsJson: String,
+    val lastResetReason: String = "",
+    val turnCount: Int = 0,
     val updatedAtMs: Long = System.currentTimeMillis()
 )

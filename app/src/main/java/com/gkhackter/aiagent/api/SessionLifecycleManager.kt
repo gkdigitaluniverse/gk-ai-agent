@@ -1,35 +1,50 @@
 package com.gkhackter.aiagent.api
 
+import com.gkhackter.aiagent.agent.AgentRuntimeState
+import com.gkhackter.aiagent.agent.FeedItemType
 import com.gkhackter.aiagent.data.MemoryLogger
 import com.gkhackter.aiagent.security.SecurePreferences
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 5-Step Zero-Amnesia Auto-Resume Lifecycle Manager:
- * - Initial connect (resetCount == 0): does NOT spam a fake resume prompt — stays clean and responsive.
- * - Tracks the user's ACTUAL latest voice/text command in `activeGoal` + `lastAction` so if a
- *   9m30s limit reset or GoAway happens, memory.txt restores the EXACT ongoing task without amnesia.
- * - Prevents tight 5-second reconnect loops with backoff + single-flight reconnect guard.
+ * 5-Step Zero-Amnesia Auto-Resume Lifecycle Manager (Jarvis v3.0):
+ * - Injects 3-Layer Persistent Memory (User Facts + Active Mission Checklist + Rolling Summary)
+ *   on BOTH brand-new sessions (resetCount == 0) AND reconnects (resetCount > 0) so the agent NEVER forgets!
+ * - Integrates Multi-Account ApiKeyPoolManager: auto-rotates to the next subscription key on 429/401/403.
+ * - Tracks exact currentModelId & currentKeyId so errors penalize the right model/key.
+ * - Preserves Jarvis voice selection & allowTaskCompleteTool mode across proactive 9m30s / GoAway resets.
  */
 class SessionLifecycleManager(
     private val scope: CoroutineScope,
     private val prefs: SecurePreferences,
     private val failover: ModelFailoverManager,
+    private val keyPool: ApiKeyPoolManager,
     private val memoryLogger: MemoryLogger,
     private val liveClient: GeminiLiveClient,
-    private val onRequestFreshScreenshot: () -> Unit
+    private val onRequestFreshScreenshot: () -> Unit,
+    private val onAllKeysExhausted: ((String) -> Unit)? = null
 ) {
     private var resetTimerJob: Job? = null
     private var reconnectJob: Job? = null
     private var lastResumptionHandle: String? = null
+
     @Volatile
     private var activeGoal: String = ""
     @Volatile
     private var lastAction: String = "प्रारंभ"
+    @Volatile
+    private var activeQueueId: Long = 0L
+    @Volatile
+    private var allowTaskComplete: Boolean = false
+    @Volatile
+    private var currentModelId: String = ""
+    @Volatile
+    private var currentKeyId: String? = null
     @Volatile
     private var resetCount: Int = 0
     @Volatile
@@ -38,8 +53,15 @@ class SessionLifecycleManager(
     private var isRunning: Boolean = false
     private val isReconnecting = AtomicBoolean(false)
 
-    fun startSession(mainGoal: String, systemInstruction: String) {
+    fun startSession(
+        mainGoal: String,
+        systemInstruction: String,
+        queueId: Long = 0L,
+        allowTaskCompleteTool: Boolean = false
+    ) {
         activeGoal = mainGoal
+        activeQueueId = queueId
+        allowTaskComplete = allowTaskCompleteTool
         lastAction = "नया सत्र प्रारंभ"
         resetCount = 0
         consecutiveErrors = 0
@@ -49,7 +71,6 @@ class SessionLifecycleManager(
         scheduleProactiveReset(systemInstruction)
     }
 
-    /** Records the user's real voice or text instruction so reconnects NEVER forget the ongoing task. */
     fun recordUserGoal(goalText: String) {
         val clean = goalText.trim()
         if (clean.isNotEmpty()) {
@@ -69,15 +90,30 @@ class SessionLifecycleManager(
         lastResumptionHandle = handle
     }
 
+    fun getCurrentModelId(): String = currentModelId
+
     fun onSetupComplete() {
         consecutiveErrors = 0
         isReconnecting.set(false)
-        // ONLY inject memory.txt resume prompt on an actual reconnect/limit reset (resetCount > 0)!
-        if (resetCount > 0 && activeGoal.isNotBlank()) {
-            val resumePrompt = memoryLogger.buildSessionResumePrompt(activeGoal, lastAction)
-            liveClient.sendTextInstruction(resumePrompt)
+        keyPool.markKeySuccess(currentKeyId)
+
+        // Inject 3-Layer Persistent Memory on BOTH brand-new sessions AND reconnects!
+        scope.launch(Dispatchers.IO) {
+            val bootstrap = try {
+                memoryLogger.buildContextBootstrapBlock(
+                    queueId = activeQueueId,
+                    isReconnect = resetCount > 0,
+                    activeGoal = activeGoal,
+                    lastAction = lastAction
+                )
+            } catch (_: Throwable) {
+                ""
+            }
+            if (bootstrap.isNotBlank() && isRunning) {
+                liveClient.sendTextInstruction(bootstrap)
+            }
+            onRequestFreshScreenshot()
         }
-        onRequestFreshScreenshot()
     }
 
     fun onGoAwayReceived(systemInstruction: String) {
@@ -92,13 +128,28 @@ class SessionLifecycleManager(
 
     fun onConnectionError(code: Int, isPoisoned1011: Boolean, systemInstruction: String) {
         if (!isRunning) return
-        val currentModel = failover.selectLiveModel()
-        if (code == 429 || code == 1007 || code == 1008 || isPoisoned1011) {
-            failover.markModelRateLimitedOrFailed(currentModel)
+
+        // Multi-account auto-rotation on quota/auth errors
+        if (code == 429 || code == 401 || code == 403) {
+            keyPool.markKeyFailed(currentKeyId, code, "Live API $code")
+            if (!keyPool.hasAnyUsableKey()) {
+                onAllKeysExhausted?.invoke("सभी API Keys की auth/कोटा सीमा समाप्त हो गई है ($code)। कृपया Settings में Keys जाँचें।")
+                return
+            }
+            AgentRuntimeState.addFeedItem(
+                FeedItemType.SYSTEM_ALERT,
+                "🔄 API Key कोटा/त्रुटि ($code) — अगले अकाउंट पर ऑटो-स्विच हो रहा है..."
+            )
         }
+
+        if (code == 429 || code == 1007 || code == 1008 || isPoisoned1011) {
+            val failedModel = currentModelId.ifBlank { failover.selectLiveModel() }
+            failover.markModelRateLimitedOrFailed(failedModel)
+        }
+
         consecutiveErrors += 1
-        // Exponential backoff prevents tight reset loops
         val backoffMs = when {
+            code == 429 || code == 401 || code == 403 -> 1_200L // Fast failover to next account key
             consecutiveErrors <= 1 -> 2_000L
             consecutiveErrors == 2 -> 4_000L
             else -> 8_000L
@@ -130,7 +181,6 @@ class SessionLifecycleManager(
             while (isRunning) {
                 delay(PROACTIVE_RESET_MS)
                 if (isRunning) {
-                    // Scheduled 9m30s limit reset discards handle and resumes cleanly with memory.txt
                     scheduleReconnect(
                         systemInstruction = systemInstruction,
                         isPoisoned1011 = false,
@@ -168,15 +218,23 @@ class SessionLifecycleManager(
     }
 
     private fun openConnection(systemInstruction: String, useResumptionHandle: Boolean) {
-        val apiKey = prefs.geminiApiKey
-        if (apiKey.isBlank()) return
+        val selectedKey = keyPool.selectActiveKey()
+        val apiKey = selectedKey?.apiKey ?: prefs.geminiApiKey
+        if (apiKey.isBlank()) {
+            onAllKeysExhausted?.invoke("कोई सक्रिय Gemini API Key नहीं मिली।")
+            return
+        }
+        currentKeyId = selectedKey?.id
         val modelId = failover.selectLiveModel()
+        currentModelId = modelId
         val handle = if (useResumptionHandle) lastResumptionHandle else null
         liveClient.connect(
             apiKey = apiKey,
             modelId = modelId,
             systemInstruction = systemInstruction,
-            resumptionHandle = handle
+            resumptionHandle = handle,
+            voiceName = prefs.selectedVoiceName,
+            allowTaskCompleteTool = allowTaskComplete
         )
     }
 

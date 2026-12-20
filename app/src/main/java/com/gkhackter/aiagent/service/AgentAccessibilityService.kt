@@ -32,10 +32,12 @@ import java.io.ByteArrayOutputStream
 import kotlin.random.Random
 
 /**
- * Crash-proof On-Device AccessibilityService:
- * - Every entry point is wrapped in try/catch so Android NEVER kills or disables the service.
- * - Throttles Mode 2 tree scans (350ms) and only scans Gemini packages to prevent ANR/battery kills.
- * - Captures screenshots via API 30+ AccessibilityService.takeScreenshot() with safe Main-thread overlay hiding.
+ * Crash-proof On-Device AccessibilityService (Jarvis v3.0):
+ * - Hosts Opensky/Jarvis Floating Orb + Quick-Control Pill + Live Response Caption Pill.
+ * - Tracks exact agent gesture windows so any unauthorized human touch/app-switch during
+ *   unattended runs immediately triggers Smart Anti-Theft Auto-Lock.
+ * - Detects FLAG_SECURE screenshot failures and reports them for safe HITL pause.
+ * - Every entry point is wrapped in try/catch so Android NEVER disables the service.
  */
 class AgentAccessibilityService : AccessibilityService() {
 
@@ -50,6 +52,20 @@ class AgentAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastMode2ScanMs: Long = 0L
 
+    // Layer 1 Anti-Theft Human-Tamper gesture-window tracking
+    @Volatile
+    private var lastAgentGestureEndMs: Long = 0L
+    @Volatile
+    private var lastAgentActionWindowUntilMs: Long = 0L
+    @Volatile
+    private var isUnattendedTamperArmed: Boolean = false
+    @Volatile
+    private var tamperArmedAtMs: Long = 0L
+    @Volatile
+    private var tamperTouchGraceMs: Long = 1_200L
+    @Volatile
+    private var onTamperDetectedCallback: ((String) -> Unit)? = null
+
     private fun safePrefs(): SecurePreferences {
         return try {
             GkAiAgentApp.instance.securePrefs
@@ -63,18 +79,76 @@ class AgentAccessibilityService : AccessibilityService() {
         try {
             instance = this
             alertSpeaker = HumanAlertSpeaker(this)
-            overlayController = OverlayController(this) {
-                AgentForegroundService.stopAll(this)
-                hideAllOverlays()
-            }
+            overlayController = OverlayController(
+                context = this,
+                onEmergencyStopClicked = {
+                    AgentForegroundService.stopAll(this)
+                    hideAllOverlays()
+                },
+                onPauseResumeClicked = {
+                    AgentForegroundService.toggleMute(this)
+                },
+                onSilentToggleClicked = {
+                    AgentForegroundService.toggleSilentLibraryMode(this)
+                },
+                onQuickCommandSubmitted = { cmd ->
+                    AgentForegroundService.sendTextCommand(this, cmd)
+                }
+            )
         } catch (_: Throwable) {
+        }
+    }
+
+    fun armUnattendedTamperGuard(
+        sensitivity: String,
+        onTamper: (String) -> Unit
+    ) {
+        tamperTouchGraceMs = when (sensitivity.uppercase()) {
+            "LOW" -> 1_800L
+            "HIGH" -> 800L
+            else -> 1_200L
+        }
+        onTamperDetectedCallback = onTamper
+        tamperArmedAtMs = System.currentTimeMillis()
+        markAgentActionWindow(4_000L) // Startup grace window
+        isUnattendedTamperArmed = true
+    }
+
+    fun disarmUnattendedTamperGuard() {
+        isUnattendedTamperArmed = false
+        onTamperDetectedCallback = null
+    }
+
+    private fun markAgentActionWindow(durationMs: Long) {
+        val until = System.currentTimeMillis() + durationMs
+        if (until > lastAgentActionWindowUntilMs) {
+            lastAgentActionWindowUntilMs = until
         }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         try {
-            val pkg = event?.packageName?.toString() ?: return
+            val evt = event ?: return
+            val pkg = evt.packageName?.toString() ?: return
             val prefs = safePrefs()
+
+            // Layer 1 Anti-Theft check: unexpected human click/scroll outside agent's own gesture window
+            if (isUnattendedTamperArmed &&
+                pkg != packageName &&
+                pkg != "com.android.systemui" &&
+                (evt.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+                    evt.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED)
+            ) {
+                val now = System.currentTimeMillis()
+                if (now - tamperArmedAtMs > 4_000L &&
+                    now > lastAgentActionWindowUntilMs &&
+                    now > lastAgentGestureEndMs + tamperTouchGraceMs
+                ) {
+                    isUnattendedTamperArmed = false
+                    onTamperDetectedCallback?.invoke("unexpected_human_touch:$pkg")
+                    return
+                }
+            }
 
             if (SecurityGuardrail.isPackageBlocked(pkg, prefs.setupCompleted)) {
                 return
@@ -88,7 +162,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 }
             }
         } catch (_: Throwable) {
-            // Never allow an uncaught exception in AccessibilityService (Android would toggle it OFF)
+            // Never allow uncaught exceptions in AccessibilityService
         }
     }
 
@@ -96,8 +170,8 @@ class AgentAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         try {
-            overlayController?.hideBlackOverlay()
-            overlayController?.removeKillSwitch()
+            disarmUnattendedTamperGuard()
+            overlayController?.shutdown()
             alertSpeaker?.shutdown()
             serviceScope.cancel()
         } catch (_: Throwable) {
@@ -106,9 +180,10 @@ class AgentAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    /** Launches an installed Android app by name (e.g. "Instagram", "YouTube", "Chrome") or package name. */
+    /** Launches an installed Android app by name (e.g. "Chrome", "YouTube", "Gemini") or package name. */
     fun openAppByName(appName: String): Pair<Boolean, String> {
         return try {
+            markAgentActionWindow(2_500L)
             val query = appName.trim().lowercase()
             val pm = packageManager
 
@@ -192,13 +267,15 @@ class AgentAccessibilityService : AccessibilityService() {
         serviceScope.launch {
             try {
                 overlayController?.updateKillSwitchState(KillSwitchColorState.YELLOW_PAUSED_NEEDS_HUMAN, reason)
-                alertSpeaker?.speakVerificationPause(safePrefs().userDisplayName)
+                if (!AgentRuntimeState.isSilentLibraryMode.value) {
+                    alertSpeaker?.speakVerificationPause(safePrefs().userDisplayName)
+                }
             } catch (_: Throwable) {
             }
         }
     }
 
-    /** Called ONLY after unattended scheduled queue empties — NEVER on manual voice/text sessions. */
+    /** Called ONLY when unattended scheduled queue empties OR Smart Anti-Theft tamper fires. */
     fun lockScreenAutoSleep(): Boolean {
         return try {
             hideAllOverlays()
@@ -209,12 +286,14 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     fun pressBackGlobal(): Boolean = try {
+        markAgentActionWindow(1_500L)
         performGlobalAction(GLOBAL_ACTION_BACK)
     } catch (_: Throwable) {
         false
     }
 
     fun pressHomeGlobal(): Boolean = try {
+        markAgentActionWindow(1_500L)
         performGlobalAction(GLOBAL_ACTION_HOME)
     } catch (_: Throwable) {
         false
@@ -222,6 +301,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
     fun captureCompressedScreenshot(
         maxDimensionPx: Int = 384,
+        onSecureWindowDetected: (() -> Unit)? = null,
         onResult: (ByteArray?) -> Unit
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -277,6 +357,10 @@ class AgentAccessibilityService : AccessibilityService() {
 
                     override fun onFailure(errorCode: Int) {
                         overlayController?.setBlackOverlayMomentarilyHidden(false)
+                        // ERROR_TAKE_SCREENSHOT_SECURE_WINDOW (code 5) or NO_ACCESSIBILITY_ACCESS
+                        if (errorCode == 5) {
+                            onSecureWindowDetected?.invoke()
+                        }
                         onResult(null)
                     }
                 }
@@ -289,41 +373,55 @@ class AgentAccessibilityService : AccessibilityService() {
 
     fun performHumanTap(xPx: Float, yPx: Float) {
         try {
-            val path = Path().apply { moveTo(xPx.coerceAtLeast(1f), yPx.coerceAtLeast(1f)) }
             val duration = Random.nextLong(65L, 140L)
+            markAgentActionWindow(duration + 1_600L)
+            val path = Path().apply { moveTo(xPx.coerceAtLeast(1f), yPx.coerceAtLeast(1f)) }
             val gesture = GestureDescription.Builder()
                 .addStroke(GestureDescription.StrokeDescription(path, 0L, duration))
                 .build()
-            dispatchGesture(gesture, null, null)
+            dispatchGesture(gesture, object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    lastAgentGestureEndMs = System.currentTimeMillis()
+                }
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    lastAgentGestureEndMs = System.currentTimeMillis()
+                }
+            }, null)
         } catch (_: Throwable) {
         }
     }
 
     fun performCurvedSwipe(x1: Float, y1: Float, x2: Float, y2: Float) {
         try {
+            val duration = Random.nextLong(240L, 460L)
+            markAgentActionWindow(duration + 1_800L)
             val midX = ((x1 + x2) / 2f + Random.nextFloat() * 48f - 24f).coerceAtLeast(1f)
             val midY = ((y1 + y2) / 2f + Random.nextFloat() * 30f - 15f).coerceAtLeast(1f)
             val path = Path().apply {
                 moveTo(x1.coerceAtLeast(1f), y1.coerceAtLeast(1f))
                 quadTo(midX, midY, x2.coerceAtLeast(1f), y2.coerceAtLeast(1f))
             }
-            val duration = Random.nextLong(260L, 480L)
             val gesture = GestureDescription.Builder()
                 .addStroke(GestureDescription.StrokeDescription(path, 0L, duration))
                 .build()
-            dispatchGesture(gesture, null, null)
+            dispatchGesture(gesture, object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    lastAgentGestureEndMs = System.currentTimeMillis()
+                }
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    lastAgentGestureEndMs = System.currentTimeMillis()
+                }
+            }, null)
         } catch (_: Throwable) {
         }
     }
 
     fun typeTextIntoFocusedNode(text: String): Boolean {
         return try {
+            markAgentActionWindow(2_000L)
             val root = rootInActiveWindow ?: return false
             val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
-            if (focused.isPassword) {
-                setKillSwitchPaused("पासवर्ड फ़ील्ड पर सुरक्षित विराम")
-                return false
-            }
+            if (focused.isPassword) return false
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }
@@ -333,152 +431,114 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun readVisibleScreenText(): String {
+    fun readVisibleScreenText(): Pair<String, String> {
         return try {
-            val root = rootInActiveWindow ?: return ""
-            collectAllText(root)
+            val root = rootInActiveWindow ?: return "" to ""
+            val pkg = root.packageName?.toString().orEmpty()
+            val sb = StringBuilder()
+            collectText(root, sb, 0)
+            pkg to sb.toString().take(3000)
         } catch (_: Throwable) {
-            ""
+            "" to ""
         }
     }
 
-    private fun processMode2OfflineAutoPermission(pkg: String, prefs: SecurePreferences) {
+    private fun collectText(node: AccessibilityNodeInfo?, sb: StringBuilder, depth: Int) {
+        if (node == null || depth > 24 || sb.length > 3000) return
+        val t = node.text?.toString()?.trim()
+        val d = node.contentDescription?.toString()?.trim()
+        if (!t.isNullOrEmpty()) sb.append(t).append('\n')
+        else if (!d.isNullOrEmpty()) sb.append(d).append('\n')
+        for (i in 0 until node.childCount) {
+            collectText(node.getChild(i), sb, depth + 1)
+        }
+    }
+
+    private fun processMode2OfflineAutoPermission(packageName: String, prefs: SecurePreferences) {
         val root = rootInActiveWindow ?: return
-        val warningNode = findNodeContainingText(root, Mode2AutoPermissionEngine.FLAGGED_WARNING_TEXT)
-            ?: return
+        val fullText = StringBuilder()
+        collectText(root, fullText, 0)
+        val warningText = fullText.toString()
+        if (!warningText.contains(Mode2AutoPermissionEngine.FLAGGED_WARNING_TEXT, ignoreCase = true)) {
+            return
+        }
 
-        val cardContainer = warningNode.parent ?: root
-        val cardText = collectAllText(cardContainer)
+        val cardButtons = mutableListOf<UiNodeSnapshot>()
+        val nodeById = mutableMapOf<String, AccessibilityNodeInfo>()
+        var scrollArrow: UiNodeSnapshot? = null
+        var counter = 0
 
-        val buttonNodes = mutableMapOf<String, AccessibilityNodeInfo>()
-        val buttonSnapshots = mutableListOf<UiNodeSnapshot>()
-        collectClickableButtons(cardContainer, buttonNodes, buttonSnapshots)
+        fun traverse(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 24 || counter > 250) return
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val id = "node_${counter++}"
+            val text = node.text?.toString().orEmpty()
+            val desc = node.contentDescription?.toString().orEmpty()
+            val cls = node.className?.toString().orEmpty()
+            val snap = UiNodeSnapshot(
+                id = id,
+                text = text,
+                contentDescription = desc,
+                className = cls,
+                isClickable = node.isClickable,
+                isVisibleToUser = node.isVisibleToUser,
+                top = rect.top,
+                left = rect.left,
+                right = rect.right,
+                bottom = rect.bottom
+            )
+            nodeById[id] = node
+            if (node.isClickable && node.isVisibleToUser) {
+                val lowerDesc = desc.lowercase()
+                if (lowerDesc.contains("scroll") || lowerDesc.contains("bottom") || text == "↓") {
+                    scrollArrow = snap
+                } else if (cls.contains("Button", ignoreCase = true) || text.isNotBlank()) {
+                    cardButtons.add(snap)
+                }
+            }
+            for (i in 0 until node.childCount) {
+                traverse(node.getChild(i), depth + 1)
+            }
+        }
+        traverse(root, 0)
 
-        val scrollArrowPair = findScrollToBottomArrow(root)
         val decision = mode2Engine.evaluate(
-            packageName = pkg,
-            warningCardText = cardText,
-            cardButtons = buttonSnapshots,
-            scrollToBottomArrow = scrollArrowPair?.second
+            packageName = packageName,
+            warningCardText = warningText,
+            cardButtons = cardButtons.takeLast(2),
+            scrollToBottomArrow = scrollArrow
         )
 
         when (decision.action) {
             Mode2ActionType.CLICK_SCROLL_TO_BOTTOM -> {
-                scrollArrowPair?.first?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                markAgentActionWindow(2_200L)
+                val target = decision.targetNodeId?.let { nodeById[it] } ?: return
+                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 serviceScope.launch {
-                    delay(1000L)
+                    delay(1_000L)
                     try {
-                        processMode2OfflineAutoPermission(pkg, prefs)
+                        processMode2OfflineAutoPermission(packageName, prefs)
                     } catch (_: Throwable) {
                     }
                 }
             }
             Mode2ActionType.CLICK_TOP_PERMISSION_BUTTON -> {
-                val target = decision.targetNodeId?.let { buttonNodes[it] }
-                if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                markAgentActionWindow(2_200L)
+                val target = decision.targetNodeId?.let { nodeById[it] } ?: return
+                if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                     val count = prefs.incrementAutoPermissionClicks()
                     AgentRuntimeState.addFeedItem(
                         FeedItemType.ACTION_MILESTONE,
-                        "⚡ मोड 2 ऑटो-परमिशन क्लिक (#$count)"
+                        "⚡ मोड 2 ऑटो-परमिशन स्वीकृत (कुल: $count)"
                     )
                 }
             }
             Mode2ActionType.PAUSED_BY_GUARDRAIL -> {
-                setKillSwitchPaused("सुरक्षा गार्डरेल विराम")
-                AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, decision.reason)
+                setKillSwitchPaused(decision.reason)
             }
             else -> Unit
         }
-    }
-
-    private fun findNodeContainingText(node: AccessibilityNodeInfo, needle: String): AccessibilityNodeInfo? {
-        if (node.text?.toString()?.contains(needle, ignoreCase = true) == true) return node
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            findNodeContainingText(child, needle)?.let { return it }
-        }
-        return null
-    }
-
-    private fun collectAllText(node: AccessibilityNodeInfo): String {
-        val sb = StringBuilder()
-        fun walk(n: AccessibilityNodeInfo, depth: Int) {
-            if (depth > 25 || sb.length > 4000) return
-            n.text?.toString()?.takeIf { it.isNotBlank() }?.let { sb.append(it).append(' ') }
-            n.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { sb.append(it).append(' ') }
-            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1) }
-        }
-        walk(node, 0)
-        return sb.toString().trim()
-    }
-
-    private fun collectClickableButtons(
-        container: AccessibilityNodeInfo,
-        nodeMap: MutableMap<String, AccessibilityNodeInfo>,
-        snapshots: MutableList<UiNodeSnapshot>
-    ) {
-        var idx = 0
-        fun walk(n: AccessibilityNodeInfo, depth: Int) {
-            if (depth > 20) return
-            val cls = n.className?.toString().orEmpty()
-            val isButtonLike = n.isClickable && (cls.contains("Button", true) || n.text?.isNotBlank() == true)
-            if (isButtonLike) {
-                val rect = Rect()
-                n.getBoundsInScreen(rect)
-                val key = "btn_${idx++}"
-                nodeMap[key] = n
-                snapshots.add(
-                    UiNodeSnapshot(
-                        id = key,
-                        text = n.text?.toString().orEmpty(),
-                        contentDescription = n.contentDescription?.toString().orEmpty(),
-                        className = cls,
-                        isClickable = n.isClickable,
-                        isVisibleToUser = n.isVisibleToUser,
-                        top = rect.top,
-                        left = rect.left,
-                        right = rect.right,
-                        bottom = rect.bottom
-                    )
-                )
-            }
-            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1) }
-        }
-        walk(container, 0)
-    }
-
-    private fun findScrollToBottomArrow(root: AccessibilityNodeInfo): Pair<AccessibilityNodeInfo, UiNodeSnapshot>? {
-        val screenHeight = resources.displayMetrics.heightPixels
-        val screenWidth = resources.displayMetrics.widthPixels
-        var match: Pair<AccessibilityNodeInfo, UiNodeSnapshot>? = null
-        fun walk(n: AccessibilityNodeInfo, depth: Int) {
-            if (match != null || depth > 20) return
-            if (n.isClickable && n.isVisibleToUser) {
-                val cd = n.contentDescription?.toString().orEmpty().lowercase()
-                val rect = Rect()
-                n.getBoundsInScreen(rect)
-                val isCenterX = rect.centerX() in (screenWidth / 3)..(2 * screenWidth / 3)
-                val isLower = rect.centerY() > (screenHeight * 0.55f)
-                if ((cd.contains("scroll") && cd.contains("bottom")) || (cd.contains("down") && isCenterX && isLower)) {
-                    match = n to UiNodeSnapshot(
-                        id = "scroll_bottom_arrow",
-                        text = n.text?.toString().orEmpty(),
-                        contentDescription = cd,
-                        className = n.className?.toString().orEmpty(),
-                        isClickable = true,
-                        isVisibleToUser = true,
-                        top = rect.top,
-                        left = rect.left,
-                        right = rect.right,
-                        bottom = rect.bottom
-                    )
-                    return
-                }
-            }
-            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1) }
-        }
-        walk(root, 0)
-        return match
     }
 
     companion object {
@@ -488,27 +548,20 @@ class AgentAccessibilityService : AccessibilityService() {
 
         private val COMMON_APP_ALIASES = mapOf(
             "instagram" to "com.instagram.android",
+            "insta" to "com.instagram.android",
             "इंस्टाग्राम" to "com.instagram.android",
             "youtube" to "com.google.android.youtube",
             "यूट्यूब" to "com.google.android.youtube",
-            "chrome" to "com.android.chrome",
-            "क्रोम" to "com.android.chrome",
             "whatsapp" to "com.whatsapp",
             "व्हाट्सएप" to "com.whatsapp",
+            "chrome" to "com.android.chrome",
+            "क्रोम" to "com.android.chrome",
             "gemini" to "com.google.android.apps.bard",
             "जेमिनी" to "com.google.android.apps.bard",
             "telegram" to "org.telegram.messenger",
-            "maps" to "com.google.android.apps.maps",
-            "google maps" to "com.google.android.apps.maps",
             "gmail" to "com.google.android.gm",
-            "play store" to "com.android.vending",
-            "drive" to "com.google.android.apps.docs",
-            "calendar" to "com.google.android.calendar",
-            "calculator" to "com.google.android.calculator",
-            "camera" to "com.android.camera",
-            "spotify" to "com.spotify.music",
-            "x" to "com.twitter.android",
-            "twitter" to "com.twitter.android"
+            "maps" to "com.google.android.apps.maps",
+            "play store" to "com.android.vending"
         )
     }
 }

@@ -16,6 +16,7 @@ import com.gkhackter.aiagent.GkAiAgentApp
 import com.gkhackter.aiagent.agent.AgentOrchestrator
 import com.gkhackter.aiagent.agent.AgentRuntimeState
 import com.gkhackter.aiagent.agent.FeedItemType
+import com.gkhackter.aiagent.agent.JarvisVisualState
 import com.gkhackter.aiagent.agent.LiveConnectionState
 import com.gkhackter.aiagent.agent.OrchestratorHardwareBridge
 import com.gkhackter.aiagent.api.GeminiLiveClient
@@ -25,6 +26,9 @@ import com.gkhackter.aiagent.api.ModelFailoverManager
 import com.gkhackter.aiagent.api.SessionLifecycleManager
 import com.gkhackter.aiagent.api.SupabaseRealtimeBridge
 import com.gkhackter.aiagent.controller.FullDuplexAudioEngine
+import com.gkhackter.aiagent.controller.KillSwitchColorState
+import com.gkhackter.aiagent.controller.TamperGuardController
+import com.gkhackter.aiagent.data.AgentModeType
 import com.gkhackter.aiagent.data.TaskQueueEntity
 import com.gkhackter.aiagent.data.TaskQueueStatus
 import com.gkhackter.aiagent.security.SecurityGuardrail
@@ -42,11 +46,12 @@ import org.json.JSONObject
 import kotlin.random.Random
 
 /**
- * 24x7 Autonomous Foreground Service (`specialUse` type):
- * - Manual Live Voice / Text mode: unmuted mic, auto-mutes mic while AI speaks (zero self-echo!),
- *   full loudspeaker output, continuous 3-7s screenshot stream WITHOUT resetting session,
- *   resets ONLY on 9m30s limit / GoAway / genuine error with Zero-Amnesia memory.txt restore.
- * - Unattended Scheduled mode: WakeBridge + 0% Black Overlay + muted mic + FIFO queue + Auto-Sleep on empty queue.
+ * 24x7 Autonomous Jarvis Foreground Service (`specialUse` type):
+ * - Manual Live mode: stays continuously active until user taps Stop (NEVER ends after opening an app!),
+ *   loads 3-layer persistent Room memory on start & reconnect, supports Library Silent Mode,
+ *   full loudspeaker + auto-mute while AI speaks, and multi-account API key rotation.
+ * - Unattended Scheduled mode: WakeBridge + 0% Black Overlay + Smart Anti-Theft Guard (Sensor + Touch
+ *   tamper -> instant GLOBAL_ACTION_LOCK_SCREEN + safe pause) + 3-min HITL grace timer + FIFO Auto-Sleep.
  */
 class AgentForegroundService : Service() {
 
@@ -54,6 +59,7 @@ class AgentForegroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var orchestrator: AgentOrchestrator? = null
     private var supabaseBridge: SupabaseRealtimeBridge? = null
+    private var tamperGuard: TamperGuardController? = null
 
     @Volatile
     private var activeLiveClient: GeminiLiveClient? = null
@@ -63,6 +69,10 @@ class AgentForegroundService : Service() {
     private var activeLifecycleManager: SessionLifecycleManager? = null
     @Volatile
     private var manualSessionJob: Job? = null
+    @Volatile
+    private var activeCompletionSignal: CompletableDeferred<Pair<TaskQueueStatus, String>>? = null
+    @Volatile
+    private var activeQueueId: Long = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -70,6 +80,9 @@ class AgentForegroundService : Service() {
         val app = GkAiAgentApp.instance
         val failover = ModelFailoverManager(app.securePrefs)
         supabaseBridge = SupabaseRealtimeBridge(app.securePrefs)
+        tamperGuard = TamperGuardController(this) { reason ->
+            handleTamperSecurityLock(reason)
+        }
 
         orchestrator = AgentOrchestrator(
             dao = app.database.agentDao(),
@@ -83,6 +96,7 @@ class AgentForegroundService : Service() {
                     } else {
                         AgentAccessibilityService.instance?.showFloatingPill(taskTitle)
                     }
+                    armAntiTheftIfEnabled()
                     updateNotification("शेड्यूल: $taskTitle", queuedCount)
                 }
 
@@ -102,6 +116,7 @@ class AgentForegroundService : Service() {
                 }
 
                 override fun deactivateOverlayAndSleepDevice() {
+                    disarmAntiTheft()
                     stopActiveLiveTransport()
                     releaseCpuWakeLock()
                     AgentAccessibilityService.instance?.lockScreenAutoSleep()
@@ -109,6 +124,15 @@ class AgentForegroundService : Service() {
                         LiveConnectionState.DISCONNECTED,
                         "शेड्यूल पूर्ण • फ़ोन सुरक्षित स्लीप मोड में"
                     )
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+
+                override fun cleanupOverlayWithoutLocking() {
+                    disarmAntiTheft()
+                    stopActiveLiveTransport()
+                    releaseCpuWakeLock()
+                    AgentAccessibilityService.instance?.hideAllOverlays()
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
@@ -131,12 +155,15 @@ class AgentForegroundService : Service() {
         val action = intent?.action
 
         if (action == ACTION_EMERGENCY_STOP) {
+            disarmAntiTheft()
             manualSessionJob?.cancel()
             manualSessionJob = null
+            activeCompletionSignal?.complete(TaskQueueStatus.FAILED to "यूज़र द्वारा स्टॉप किया गया।")
+            orchestrator?.emergencyStopAll(lockScreen = false)
             stopActiveLiveTransport()
             AgentAccessibilityService.instance?.hideAllOverlays()
             releaseCpuWakeLock()
-            AgentRuntimeState.setState(LiveConnectionState.DISCONNECTED, "एजेंट बंद किया गया")
+            AgentRuntimeState.setState(LiveConnectionState.DISCONNECTED, "Jarvis बंद किया गया")
             AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "🔴 सेशन बंद कर दिया गया।")
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -150,7 +177,27 @@ class AgentForegroundService : Service() {
             return START_STICKY
         }
 
-        val notification = buildNotification("GK AI एजेंट सक्रिय", 0)
+        if (action == ACTION_TOGGLE_SILENT_MODE) {
+            val prefs = GkAiAgentApp.instance.securePrefs
+            val next = !prefs.silentLibraryMode
+            prefs.silentLibraryMode = next
+            AgentRuntimeState.setSilentLibraryMode(next)
+            if (next) {
+                activeAudioEngine?.flushOutputOnBargeIn()
+                AgentRuntimeState.addFeedItem(
+                    FeedItemType.SYSTEM_ALERT,
+                    "🔇 लाइब्रेरी साइलेंट मोड चालू — लाइव जवाब स्क्रीन कैप्शन पर दिखेंगे।"
+                )
+            } else {
+                AgentRuntimeState.addFeedItem(
+                    FeedItemType.SYSTEM_ALERT,
+                    "🔊 लाउडस्पीकर आवाज़ फिर से चालू।"
+                )
+            }
+            return START_STICKY
+        }
+
+        val notification = buildNotification("GK Jarvis सक्रिय", 0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,
@@ -171,6 +218,9 @@ class AgentForegroundService : Service() {
                 if (text.isNotBlank()) {
                     AgentRuntimeState.addFeedItem(FeedItemType.USER_TEXT, text)
                     activeLifecycleManager?.recordUserGoal(text)
+                    serviceScope.launch {
+                        GkAiAgentApp.instance.memoryLogger.appendTurnAndCompact(activeQueueId, "USER", text)
+                    }
                     val client = activeLiveClient
                     if (client != null && client.isReady()) {
                         AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "कमांड भेजा गया...")
@@ -184,12 +234,16 @@ class AgentForegroundService : Service() {
                 val title = intent.getStringExtra(EXTRA_TASK_TITLE) ?: "शेड्यूल्ड कार्य"
                 val prompt = intent.getStringExtra(EXTRA_TASK_PROMPT).orEmpty()
                 val maxMinutes = intent.getIntExtra(EXTRA_MAX_MINUTES, 60)
+                val scheduleId = intent.getLongExtra(EXTRA_SCHEDULE_ID, -1L).takeIf { it > 0L }
+                val modeType = intent.getStringExtra(EXTRA_MODE_TYPE) ?: AgentModeType.MODE_1_AI_CONTROL.name
                 if (prompt.isNotBlank()) {
                     serviceScope.launch {
                         orchestrator?.enqueueAndProcess(
                             TaskQueueEntity(
+                                scheduleId = scheduleId,
                                 title = title,
                                 promptText = prompt,
+                                modeType = modeType,
                                 maxDurationMinutes = maxMinutes
                             )
                         )
@@ -200,9 +254,18 @@ class AgentForegroundService : Service() {
         return START_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Defensive Android 15+ compliance
+        stopActiveLiveTransport()
+        disarmAntiTheft()
+        releaseCpuWakeLock()
+        stopSelf()
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        disarmAntiTheft()
         manualSessionJob?.cancel()
         supabaseBridge?.disconnect()
         stopActiveLiveTransport()
@@ -211,18 +274,97 @@ class AgentForegroundService : Service() {
         super.onDestroy()
     }
 
+    private fun armAntiTheftIfEnabled() {
+        val prefs = GkAiAgentApp.instance.securePrefs
+        if (!prefs.antiTheftEnabled) return
+        val sensitivity = prefs.antiTheftSensitivity
+        tamperGuard?.arm(sensitivity)
+        AgentAccessibilityService.instance?.armUnattendedTamperGuard(sensitivity) { reason ->
+            handleTamperSecurityLock(reason)
+        }
+    }
+
+    private fun disarmAntiTheft() {
+        tamperGuard?.disarm()
+        AgentAccessibilityService.instance?.disarmUnattendedTamperGuard()
+    }
+
+    /**
+     * Smart Anti-Theft immediate response:
+     * 1. Lock screen IMMEDIATELY (lowest latency).
+     * 2. Stop live transport & disarm sensors.
+     * 3. Persist PAUSED_TAMPER_LOCK in Room DB + memory.
+     * 4. Post high-priority local alert notification.
+     */
+    private fun handleTamperSecurityLock(reason: String) {
+        AgentAccessibilityService.instance?.lockScreenAutoSleep()
+        disarmAntiTheft()
+        stopActiveLiveTransport()
+        releaseCpuWakeLock()
+
+        AgentRuntimeState.setVisualStateOverride(JarvisVisualState.TAMPER_ALERT)
+        AgentRuntimeState.setState(
+            LiveConnectionState.PAUSED_NEEDS_HUMAN,
+            "🔒 एंटी-थेफ़्ट सुरक्षा लॉक सक्रिय ($reason)"
+        )
+        AgentRuntimeState.addFeedItem(
+            FeedItemType.SYSTEM_ALERT,
+            "🔒 अनधिकृत स्पर्श/मूवमेंट मिला — फ़ोन तुरंत लॉक करके सेशन सुरक्षित पॉज़ किया गया।"
+        )
+
+        serviceScope.launch {
+            try {
+                GkAiAgentApp.instance.memoryLogger.setActiveMissionStatus(activeQueueId, "PAUSED_TAMPER")
+                GkAiAgentApp.instance.memoryLogger.appendTurnAndCompact(
+                    activeQueueId,
+                    "SECURITY",
+                    "Anti-theft lock triggered ($reason)"
+                )
+            } catch (_: Throwable) {
+            }
+        }
+        activeCompletionSignal?.complete(
+            TaskQueueStatus.PAUSED_TAMPER_LOCK to "एंटी-थेफ़्ट सुरक्षा लॉक ($reason)"
+        )
+        postTamperAlertNotification(reason)
+    }
+
+    private fun postTamperAlertNotification(reason: String) {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            901,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = NotificationCompat.Builder(this, CHANNEL_WAKE_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentTitle("🔒 GK Jarvis सुरक्षा लॉक")
+            .setContentText("शेड्यूल के दौरान अनधिकृत छेड़छाड़ ($reason) पर फ़ोन लॉक किया गया।")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+            .build()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(TAMPER_NOTIFICATION_ID, notif)
+    }
+
     private fun startManualLiveSession(initialText: String) {
         manualSessionJob?.cancel()
         val failover = ModelFailoverManager(GkAiAgentApp.instance.securePrefs)
         manualSessionJob = serviceScope.launch {
-            runLiveSession(
-                queueId = 0L,
-                title = "लाइव वॉइस सेशन",
-                initialPrompt = initialText,
-                isUnattendedSchedule = false,
-                maxDurationMinutes = 180,
-                failover = failover
-            )
+            acquireCpuWakeLock() // Never auto-lock during active manual session
+            try {
+                runLiveSession(
+                    queueId = 0L,
+                    title = "लाइव Jarvis सेशन",
+                    initialPrompt = initialText,
+                    isUnattendedSchedule = false,
+                    maxDurationMinutes = 720,
+                    failover = failover
+                )
+            } finally {
+                releaseCpuWakeLock()
+            }
         }
     }
 
@@ -235,103 +377,145 @@ class AgentForegroundService : Service() {
         failover: ModelFailoverManager
     ): Pair<TaskQueueStatus, String> {
         val app = GkAiAgentApp.instance
-        val apiKey = app.securePrefs.geminiApiKey
-        if (apiKey.isBlank()) {
+        val keyPool = app.apiKeyPoolManager
+        val activeKey = keyPool.selectActiveKey()
+        if (activeKey == null && app.securePrefs.geminiApiKey.isBlank()) {
             val err = "सेटिंग्स में Gemini API Key दर्ज नहीं है।"
             AgentRuntimeState.setState(LiveConnectionState.ERROR, err, error = err)
             AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "⚠️ $err")
             return TaskQueueStatus.FAILED to err
         }
 
+        activeQueueId = queueId
         val selectedModel = failover.selectLiveModel()
         AgentRuntimeState.setState(
             LiveConnectionState.CONNECTING,
-            "Gemini Live से जुड़ रहा है...",
+            "Jarvis से जुड़ रहा है...",
             model = selectedModel
         )
-        AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "🔌 $selectedModel से कनेक्ट हो रहा है...")
+        AgentRuntimeState.addFeedItem(
+            FeedItemType.ACTION_MILESTONE,
+            "🔌 $selectedModel (${activeKey?.label ?: "Primary"}) से कनेक्ट हो रहा है..."
+        )
 
         if (!isUnattendedSchedule) {
-            AgentAccessibilityService.instance?.showFloatingPill("कनेक्ट हो रहा है...")
+            AgentAccessibilityService.instance?.showFloatingPill("Jarvis कनेक्ट हो रहा है...")
         }
 
         val completionSignal = CompletableDeferred<Pair<TaskQueueStatus, String>>()
+        activeCompletionSignal = completionSignal
         val userName = app.securePrefs.userDisplayName
         val systemPrompt = buildString {
-            append("आप GK AI एजेंट हैं—$userName का पर्सनल Android असिस्टेंट। ")
-            append("हमेशा सरल, संक्षिप्त हिंदी में बोलें। हर सेकंड स्पैम न करें, लेकिन हर ज़रूरी माइलस्टोन पर छोटा अपडेट दें ")
-            append("(जैसे 'Instagram खोल रहा हूँ', 'सर्च बॉक्स पर टैप किया', 'काम पूरा हो गया')। ")
-            append("हर कुछ सेकंड में आने वाले स्क्रीनशॉट का उपयोग करके स्क्रीन देखकर काम आगे बढ़ाएँ। ")
-            append("किसी भी ऐप को खोलने के लिए open_app टूल, स्क्रीन पढ़ने के लिए read_screen, टैप के लिए tap, और ")
-            append("Captcha/OTP/भुगतान दिखने पर तुरंत pause_for_human टूल कॉल करें।")
+            append("आप GK Jarvis हैं—$userName के स्मार्ट, भरोसेमंद पर्सनल Android AI एजेंट। ")
+            append("हमेशा स्वाभाविक, स्पष्ट और संक्षिप्त हिंदी में जवाब दें। ")
+            append("हर ज़रूरी कदम पर छोटा माइलस्टोन अपडेट दें। ")
+            append("जब यूज़र कोई लंबा या मल्टी-स्टेप काम दे, तो पहले plan_mission टूल से स्टेप्स की चेकलिस्ट बनाएँ, ")
+            append("हर चरण के बाद update_mission_step और update_memory अपडेट करें, और यूज़र की महत्वपूर्ण जानकारी ")
+            append("याद रखने के लिए remember_fact टूल का उपयोग करें। ")
+            append("ऐप खोलने के लिए open_app, स्क्रीन पढ़ने के लिए read_screen, टैप के लिए tap, स्वाइप के लिए swipe, ")
+            append("और Captcha/OTP/भुगतान दिखने पर तुरंत pause_for_human कॉल करें। ")
+            if (!isUnattendedSchedule) {
+                append("महत्वपूर्ण नियम: एक ऐप खोलने या एक काम पूरा करने के बाद सेशन बंद न करें—हमेशा सक्रिय रहकर अगले निर्देश की प्रतीक्षा करें।")
+            } else {
+                append("महत्वपूर्ण नियम: सभी निर्धारित उप-कार्य पूरे होने और स्क्रीन पर सत्यापित होने के बाद ही task_complete कॉल करें।")
+            }
         }
+
+        var lastActivityMs = System.currentTimeMillis()
+        var isPausedForHuman = false
 
         val liveClient = GeminiLiveClient(object : GeminiLiveListener {
             override fun onSetupComplete() {
-                val activeNow = failover.selectLiveModel()
+                lastActivityMs = System.currentTimeMillis()
+                val activeNow = activeLifecycleManager?.getCurrentModelId()?.ifBlank { failover.selectLiveModel() }
+                    ?: failover.selectLiveModel()
                 AgentRuntimeState.setState(
                     LiveConnectionState.CONNECTED_LISTENING,
-                    if (isUnattendedSchedule) "शेड्यूल सक्रिय: $title" else "लाइव • सुन रहा हूँ",
+                    if (isUnattendedSchedule) "शेड्यूल सक्रिय: $title" else "Jarvis लाइव • सुन रहा हूँ",
                     model = activeNow
                 )
                 val isFirstConnect = (activeLifecycleManager?.getResetCount() ?: 0) == 0
                 if (isFirstConnect) {
                     AgentRuntimeState.addFeedItem(
                         FeedItemType.ACTION_MILESTONE,
-                        "✅ Gemini Live जुड़ गया! अब बोलें या कमांड दें।"
+                        "✅ Jarvis लाइव तैयार है ($activeNow) — बोलें या स्क्रीन पर काम दें।"
                     )
+                    if (initialPrompt.isNotBlank()) {
+                        activeLifecycleManager?.recordUserGoal(initialPrompt)
+                        activeLiveClient?.sendTextInstruction(initialPrompt)
+                    }
                 } else {
                     AgentRuntimeState.addFeedItem(
                         FeedItemType.ACTION_MILESTONE,
-                        "🔄 सेशन लिमिट रीसेट पूरा — मेमोरी से काम जारी।"
+                        "🔄 9.5m सेशन रीफ़्रेश पूरा — 3-लेयर मेमोरी से काम जारी।"
                     )
                 }
                 AgentAccessibilityService.instance?.updateFloatingPill(
-                    if (isUnattendedSchedule) title else "लाइव • सुन रहा हूँ"
+                    if (isUnattendedSchedule) title else "Jarvis • लाइव",
+                    KillSwitchColorState.GREEN_ACTIVE
                 )
                 activeLifecycleManager?.onSetupComplete()
-                if (isFirstConnect && initialPrompt.isNotBlank()) {
-                    activeLiveClient?.sendTextInstruction(initialPrompt)
-                }
             }
 
             override fun onAudioOutputPcm24k(pcmBytes: ByteArray) {
-                AgentRuntimeState.setState(LiveConnectionState.AI_SPEAKING, "AI बोल रहा है (माइक ऑटो-म्यूट)...")
+                lastActivityMs = System.currentTimeMillis()
+                if (!AgentRuntimeState.isSilentLibraryMode.value) {
+                    AgentRuntimeState.setState(LiveConnectionState.AI_SPEAKING, "Jarvis बोल रहा है...")
+                }
                 activeAudioEngine?.playPcm24k(pcmBytes)
             }
 
             override fun onTurnComplete() {
-                // Once AI finishes its turn (and audio tail drains), status returns to listening
-                if (activeAudioEngine?.isAiSpeaking() != true) {
+                lastActivityMs = System.currentTimeMillis()
+                if (!isPausedForHuman && AgentRuntimeState.isSessionActive.value) {
                     AgentRuntimeState.setState(
                         LiveConnectionState.CONNECTED_LISTENING,
-                        if (isUnattendedSchedule) "शेड्यूल सक्रिय: $title" else "लाइव • सुन रहा हूँ"
+                        if (isUnattendedSchedule) "शेड्यूल सक्रिय: $title" else "Jarvis लाइव • सुन रहा हूँ"
                     )
                 }
             }
 
             override fun onUserTranscript(text: String) {
+                lastActivityMs = System.currentTimeMillis()
                 AgentRuntimeState.addFeedItem(FeedItemType.USER_VOICE, text)
                 activeLifecycleManager?.recordUserGoal(text)
+                serviceScope.launch {
+                    app.memoryLogger.appendTurnAndCompact(queueId, "USER", text)
+                }
             }
 
             override fun onAssistantTranscript(text: String) {
+                lastActivityMs = System.currentTimeMillis()
                 AgentRuntimeState.addFeedItem(FeedItemType.AI_REPLY, text)
+                serviceScope.launch {
+                    app.memoryLogger.appendTurnAndCompact(queueId, "JARVIS", text)
+                }
             }
 
             override fun onToolCall(call: LiveToolCall) {
+                lastActivityMs = System.currentTimeMillis()
                 serviceScope.launch {
-                    handleLiveToolCall(queueId, title, call, completionSignal)
+                    handleLiveToolCall(
+                        call = call,
+                        queueId = queueId,
+                        mainGoal = initialPrompt.ifBlank { title },
+                        isUnattendedSchedule = isUnattendedSchedule,
+                        onPausedForHuman = { isPausedForHuman = true },
+                        completionSignal = completionSignal
+                    )
                 }
             }
 
             override fun onInterrupted() {
                 activeAudioEngine?.flushOutputOnBargeIn()
-                AgentRuntimeState.setState(LiveConnectionState.CONNECTED_LISTENING, "लाइव • सुन रहा हूँ")
+                AgentRuntimeState.setState(LiveConnectionState.CONNECTED_LISTENING, "Jarvis • सुन रहा हूँ")
             }
 
             override fun onGoAway(timeLeft: String) {
-                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "🔄 सेशन सीमा पास ($timeLeft) — Zero-Amnesia रीसेट...")
+                AgentRuntimeState.addFeedItem(
+                    FeedItemType.ACTION_MILESTONE,
+                    "🔄 सेशन रीफ़्रेश हो रहा है ($timeLeft)..."
+                )
                 activeLifecycleManager?.onGoAwayReceived(systemPrompt)
             }
 
@@ -341,267 +525,401 @@ class AgentForegroundService : Service() {
 
             override fun onUsageTokens(totalTokens: Long) {
                 failover.recordTokenUsage(totalTokens)
+                AgentRuntimeState.addTokensUsed(totalTokens)
             }
 
             override fun onError(code: Int, message: String, isPoisoned1011: Boolean) {
-                val errText = "कनेक्शन त्रुटि ($code): $message"
-                AgentRuntimeState.setState(LiveConnectionState.ERROR, errText, error = errText)
-                AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "⚠️ $errText")
-                if (code == 400 || code == 401 || code == 403 || code == 404) {
-                    completionSignal.complete(TaskQueueStatus.FAILED to errText)
-                } else {
-                    activeLifecycleManager?.onConnectionError(code, isPoisoned1011, systemPrompt)
-                }
+                AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "⚠️ त्रुटि ($code): $message")
+                activeLifecycleManager?.onConnectionError(code, isPoisoned1011, systemPrompt)
             }
 
             override fun onClosed(code: Int, reason: String) {
-                if (!completionSignal.isCompleted && code == 1000 && activeLifecycleManager == null) {
-                    completionSignal.complete(TaskQueueStatus.COMPLETED to "सेशन समाप्त")
+                if (!completionSignal.isCompleted && code != 1000 && AgentRuntimeState.isSessionActive.value) {
+                    activeLifecycleManager?.onConnectionError(code, code == 1011, systemPrompt)
                 }
             }
         })
         activeLiveClient = liveClient
 
-        // Full-volume loudspeaker + Auto-mute mic whenever AI speaks (zero self-echo!)
         val audioEngine = FullDuplexAudioEngine(
             scope = serviceScope,
-            onPcmChunk16k = { pcm -> liveClient.sendPcmAudio16k(pcm) },
-            onAutoMuteChanged = { aiSpeaking ->
-                if (!aiSpeaking && liveClient.isReady()) {
+            onPcmChunk16k = { pcm ->
+                lastActivityMs = System.currentTimeMillis()
+                liveClient.sendPcmAudio16k(pcm)
+            },
+            onAutoMuteChanged = { isAutoMuted ->
+                if (!isAutoMuted && !isPausedForHuman && AgentRuntimeState.isSessionActive.value) {
                     AgentRuntimeState.setState(
                         LiveConnectionState.CONNECTED_LISTENING,
-                        if (isUnattendedSchedule) "शेड्यूल सक्रिय: $title" else "लाइव • सुन रहा हूँ"
+                        if (isUnattendedSchedule) "शेड्यूल सक्रिय: $title" else "Jarvis लाइव • सुन रहा हूँ"
                     )
-                }
-            }
-        ).apply {
-            start(startUnmuted = !isUnattendedSchedule)
-        }
-        activeAudioEngine = audioEngine
-        AgentRuntimeState.setMicMuted(isUnattendedSchedule)
-
-        val lifecycle = SessionLifecycleManager(
-            scope = serviceScope,
-            prefs = app.securePrefs,
-            failover = failover,
-            memoryLogger = app.memoryLogger,
-            liveClient = liveClient,
-            onRequestFreshScreenshot = {
-                AgentAccessibilityService.instance?.captureCompressedScreenshot(384) { jpeg ->
-                    if (jpeg != null) liveClient.sendCompressedScreenshot(jpeg)
                 }
             }
         )
-        activeLifecycleManager = lifecycle
-        lifecycle.startSession(initialPrompt, systemPrompt)
+        activeAudioEngine = audioEngine
+        val startUnmuted = !isUnattendedSchedule
+        audioEngine.start(startUnmuted = startUnmuted)
+        AgentRuntimeState.setMicMuted(!startUnmuted)
 
-        // Continuous 3-7s randomized screenshot + guardrail loop (NEVER resets session!)
-        val monitorJob = serviceScope.launch {
-            val deadlineMs = System.currentTimeMillis() + (maxDurationMinutes.coerceAtLeast(1) * 60_000L)
-            while (isActive && !completionSignal.isCompleted && System.currentTimeMillis() < deadlineMs) {
-                // 3-7s randomized cadence per blueprint (avg ~5s)
-                delay(Random.nextLong(3_500L, 6_500L))
-                if (completionSignal.isCompleted) break
-                val a11y = AgentAccessibilityService.instance
-                if (a11y != null && liveClient.isReady()) {
-                    val activePkg = try {
-                        a11y.rootInActiveWindow?.packageName?.toString()
-                    } catch (_: Throwable) {
-                        null
+        val lifecycleManager = SessionLifecycleManager(
+            scope = serviceScope,
+            prefs = app.securePrefs,
+            failover = failover,
+            keyPool = keyPool,
+            memoryLogger = app.memoryLogger,
+            liveClient = liveClient,
+            onRequestFreshScreenshot = {
+                AgentAccessibilityService.instance?.captureCompressedScreenshot(
+                    maxDimensionPx = 384,
+                    onSecureWindowDetected = {
+                        if (isUnattendedSchedule && !isPausedForHuman) {
+                            isPausedForHuman = true
+                            AgentAccessibilityService.instance?.setKillSwitchPaused("सुरक्षित स्क्रीन (FLAG_SECURE)")
+                            serviceScope.launch {
+                                delay(HITL_UNATTENDED_GRACE_MS)
+                                if (isPausedForHuman && !completionSignal.isCompleted) {
+                                    completionSignal.complete(
+                                        TaskQueueStatus.NEEDS_HUMAN_REVIEW to "सुरक्षित स्क्रीन (FLAG_SECURE) पर 3 मिनट बाद सुरक्षित स्किप।"
+                                    )
+                                }
+                            }
+                        }
                     }
-                    val screenText = a11y.readVisibleScreenText()
+                ) { jpeg ->
+                    if (jpeg != null) {
+                        lastActivityMs = System.currentTimeMillis()
+                        liveClient.sendCompressedScreenshot(jpeg)
+                    }
+                }
+            },
+            onAllKeysExhausted = { errMsg ->
+                AgentRuntimeState.setState(LiveConnectionState.ERROR, errMsg, error = errMsg)
+                AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "❌ $errMsg")
+                completionSignal.complete(TaskQueueStatus.FAILED to errMsg)
+            }
+        )
+        activeLifecycleManager = lifecycleManager
+        lifecycleManager.startSession(
+            mainGoal = initialPrompt.ifBlank { title },
+            systemInstruction = systemPrompt,
+            queueId = queueId,
+            allowTaskCompleteTool = isUnattendedSchedule
+        )
+
+        // Continuous screenshot + guardrail + 120s-inactivity keepalive loop (NEVER resets session!)
+        val monitorJob = serviceScope.launch {
+            val deadline = if (isUnattendedSchedule) {
+                System.currentTimeMillis() + maxDurationMinutes.coerceAtLeast(1) * 60_000L
+            } else {
+                Long.MAX_VALUE // Manual Live sessions NEVER auto-timeout; only user Stop ends them
+            }
+
+            while (isActive && !completionSignal.isCompleted && System.currentTimeMillis() < deadline) {
+                delay(Random.nextLong(3_500L, 6_500L))
+                if (isPausedForHuman) continue
+
+                val acc = AgentAccessibilityService.instance
+                if (acc != null) {
+                    val (pkg, visibleText) = acc.readVisibleScreenText()
                     val guard = SecurityGuardrail.evaluateScreenAndAction(
-                        packageName = activePkg,
-                        visibleText = screenText,
+                        packageName = pkg,
+                        visibleText = visibleText,
                         setupCompleted = app.securePrefs.setupCompleted
                     )
                     if (!guard.isAllowed) {
-                        a11y.setKillSwitchPaused("सुरक्षा विराम")
+                        isPausedForHuman = true
+                        acc.setKillSwitchPaused(guard.reason)
                         AgentRuntimeState.setState(LiveConnectionState.PAUSED_NEEDS_HUMAN, guard.reason)
-                        AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "🛡️ ${guard.reason}")
+                        AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "🛑 ${guard.reason}")
                         if (isUnattendedSchedule) {
-                            completionSignal.complete(TaskQueueStatus.NEEDS_HUMAN_REVIEW to guard.reason)
-                            break
+                            // Blueprint Page 10: 3-minute HITL grace window before advancing FIFO queue
+                            launch {
+                                delay(HITL_UNATTENDED_GRACE_MS)
+                                if (isPausedForHuman && !completionSignal.isCompleted) {
+                                    completionSignal.complete(TaskQueueStatus.NEEDS_HUMAN_REVIEW to guard.reason)
+                                }
+                            }
                         }
-                    } else if ((app.securePrefs.mode1Enabled || isUnattendedSchedule) && audioEngine.isAiSpeaking().not()) {
-                        a11y.captureCompressedScreenshot(384) { jpeg ->
-                            if (jpeg != null) liveClient.sendCompressedScreenshot(jpeg)
+                        continue
+                    }
+
+                    // Send fresh screenshot ONLY when AI isn't actively speaking
+                    if (app.securePrefs.mode1Enabled && liveClient.isReady() && !audioEngine.isAiSpeaking()) {
+                        acc.captureCompressedScreenshot(maxDimensionPx = 384) { jpeg ->
+                            if (jpeg != null) {
+                                lastActivityMs = System.currentTimeMillis()
+                                liveClient.sendCompressedScreenshot(jpeg)
+                            }
                         }
                     }
                 }
+
+                // Prevent 120-second client inactivity WebSocket close (code 1008)
+                if (liveClient.isReady() && System.currentTimeMillis() - lastActivityMs > 55_000L) {
+                    lastActivityMs = System.currentTimeMillis()
+                    liveClient.sendTextInstruction("[keepalive]")
+                }
             }
-            if (!completionSignal.isCompleted) {
-                completionSignal.complete(TaskQueueStatus.COMPLETED to "समय-सीमा पूर्ण")
+
+            if (isUnattendedSchedule && !completionSignal.isCompleted) {
+                completionSignal.complete(TaskQueueStatus.COMPLETED to "शेड्यूल समयावधि पूर्ण हुई।")
             }
         }
 
-        val result = try {
+        return try {
             completionSignal.await()
         } finally {
             monitorJob.cancel()
+            activeCompletionSignal = null
             stopActiveLiveTransport()
             if (!isUnattendedSchedule) {
                 AgentAccessibilityService.instance?.hideAllOverlays()
-                AgentRuntimeState.setState(LiveConnectionState.DISCONNECTED, "तैयार है • बोलें या लिखकर काम दें")
+                if (AgentRuntimeState.connectionState.value != LiveConnectionState.ERROR) {
+                    AgentRuntimeState.setState(LiveConnectionState.DISCONNECTED, "तैयार है • बोलें या लिखकर काम दें")
+                }
             }
         }
-        return result
     }
 
     private suspend fun handleLiveToolCall(
-        queueId: Long,
-        goal: String,
         call: LiveToolCall,
+        queueId: Long,
+        mainGoal: String,
+        isUnattendedSchedule: Boolean,
+        onPausedForHuman: () -> Unit,
         completionSignal: CompletableDeferred<Pair<TaskQueueStatus, String>>
     ) {
-        val a11y = AgentAccessibilityService.instance
+        val acc = AgentAccessibilityService.instance
+        val dm = resources.displayMetrics
         val responseJson = JSONObject()
+        val memoryLogger = GkAiAgentApp.instance.memoryLogger
 
         when (call.name) {
             "open_app" -> {
                 val appName = call.args.optString("app_name", "")
-                val milestone = "📱 $appName खोल रहा हूँ..."
-                activeLifecycleManager?.recordActionMilestone(milestone)
-                AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, milestone)
-                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, milestone)
-                a11y?.updateFloatingPill(milestone)
-
-                if (a11y == null) {
-                    responseJson.put("ok", false).put("error", "Accessibility सेवा चालू नहीं है।")
-                    AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "⚠️ ऐप खोलने के लिए सेटअप टैब में Accessibility चालू करें।")
-                } else {
-                    val (ok, msg) = a11y.openAppByName(appName)
-                    responseJson.put("ok", ok).put("message", msg)
-                    AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, if (ok) "✅ $msg" else "⚠️ $msg")
+                AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "$appName खोल रहा हूँ...")
+                val (ok, msg) = acc?.openAppByName(appName) ?: (false to "Accessibility Service चालू नहीं है।")
+                activeLifecycleManager?.recordActionMilestone(msg)
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "🚀 $msg")
+                // 4-Phase Reflector check: wait briefly and return visible screen snippet
+                if (ok && acc != null) {
+                    delay(700L)
+                    val (pkg, snippet) = acc.readVisibleScreenText()
+                    responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(400))
                 }
+                responseJson.put("ok", ok).put("message", msg)
             }
             "tap" -> {
-                val label = call.args.optString("label", "स्क्रीन पर टैप")
-                val x = call.args.optInt("x", 500) / 1000f * resources.displayMetrics.widthPixels
-                val y = call.args.optInt("y", 500) / 1000f * resources.displayMetrics.heightPixels
-                val milestone = "👆 $label"
-                activeLifecycleManager?.recordActionMilestone(milestone)
-                AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, milestone)
-                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, milestone)
-                a11y?.updateFloatingPill(milestone)
-                a11y?.performHumanTap(x, y)
-                responseJson.put("ok", a11y != null)
+                val nx = call.args.optInt("x", 500).coerceIn(0, 1000)
+                val ny = call.args.optInt("y", 500).coerceIn(0, 1000)
+                val label = call.args.optString("label", "स्क्रीन टैप")
+                AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, label)
+                activeLifecycleManager?.recordActionMilestone(label)
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "👆 $label")
+                acc?.performHumanTap(nx / 1000f * dm.widthPixels, ny / 1000f * dm.heightPixels)
+                if (acc != null) {
+                    delay(650L)
+                    val (pkg, snippet) = acc.readVisibleScreenText()
+                    responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(400))
+                }
+                responseJson.put("ok", acc != null).put("label", label)
             }
             "swipe" -> {
-                val label = call.args.optString("label", "स्क्रॉल कर रहा हूँ")
-                val w = resources.displayMetrics.widthPixels
-                val h = resources.displayMetrics.heightPixels
-                activeLifecycleManager?.recordActionMilestone("↕️ $label")
-                AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "↕️ $label")
+                val x1 = call.args.optInt("x1", 500) / 1000f * dm.widthPixels
+                val y1 = call.args.optInt("y1", 750) / 1000f * dm.heightPixels
+                val x2 = call.args.optInt("x2", 500) / 1000f * dm.widthPixels
+                val y2 = call.args.optInt("y2", 250) / 1000f * dm.heightPixels
+                val label = call.args.optString("label", "स्क्रीन स्क्रॉल")
+                AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, label)
+                activeLifecycleManager?.recordActionMilestone(label)
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "↕️ $label")
-                a11y?.updateFloatingPill(label)
-                a11y?.performCurvedSwipe(
-                    call.args.optInt("x1", 500) / 1000f * w,
-                    call.args.optInt("y1", 700) / 1000f * h,
-                    call.args.optInt("x2", 500) / 1000f * w,
-                    call.args.optInt("y2", 300) / 1000f * h
-                )
-                responseJson.put("ok", a11y != null)
+                acc?.performCurvedSwipe(x1, y1, x2, y2)
+                if (acc != null) {
+                    delay(650L)
+                    val (_, snippet) = acc.readVisibleScreenText()
+                    responseJson.put("post_screen_snippet", snippet.take(400))
+                }
+                responseJson.put("ok", acc != null)
             }
             "type_text" -> {
-                val txt = call.args.optString("text", "")
-                activeLifecycleManager?.recordActionMilestone("⌨️ टाइप: ${txt.take(30)}")
-                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "⌨️ टाइप कर रहा हूँ: ${txt.take(30)}")
-                val ok = a11y?.typeTextIntoFocusedNode(txt) ?: false
+                val text = call.args.optString("text", "")
+                AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "टेक्स्ट टाइप हो रहा है...")
+                val ok = acc?.typeTextIntoFocusedNode(text) ?: false
+                activeLifecycleManager?.recordActionMilestone("टाइप किया: ${text.take(40)}")
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "⌨️ टाइप किया: ${text.take(40)}")
                 responseJson.put("ok", ok)
             }
             "press_back" -> {
-                activeLifecycleManager?.recordActionMilestone("⬅️ बैक बटन")
-                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "⬅️ बैक बटन दबाया")
-                responseJson.put("ok", a11y?.pressBackGlobal() ?: false)
+                val ok = acc?.pressBackGlobal() ?: false
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "◀️ बैक दबाया")
+                responseJson.put("ok", ok)
             }
             "press_home" -> {
-                activeLifecycleManager?.recordActionMilestone("🏠 होम स्क्रीन")
+                val ok = acc?.pressHomeGlobal() ?: false
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "🏠 होम स्क्रीन पर गया")
-                responseJson.put("ok", a11y?.pressHomeGlobal() ?: false)
+                responseJson.put("ok", ok)
             }
             "read_screen" -> {
-                val txt = a11y?.readVisibleScreenText().orEmpty().take(2000)
-                responseJson.put("ok", a11y != null).put("screen_text", txt)
+                val (pkg, txt) = acc?.readVisibleScreenText() ?: ("" to "Accessibility Service बंद है।")
+                responseJson.put("package", pkg).put("text", txt.take(2500))
+            }
+            "remember_fact" -> {
+                val key = call.args.optString("fact_key", "")
+                val value = call.args.optString("fact_value", "")
+                val cat = call.args.optString("category", "PREFERENCE")
+                memoryLogger.saveUserFact(key, value, cat, pinned = true)
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "🧠 स्थायी याद किया: $key")
+                responseJson.put("ok", true)
+            }
+            "plan_mission" -> {
+                val mTitle = call.args.optString("title", mainGoal)
+                val rawSteps = call.args.optString("steps_csv", "")
+                val stepList = rawSteps.split("|", ",", "\n")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                memoryLogger.upsertMissionPlan(queueId, mTitle, mainGoal, stepList)
+                AgentRuntimeState.addFeedItem(
+                    FeedItemType.ACTION_MILESTONE,
+                    "📋 मिशन प्लान बना (${stepList.size} चरण): $mTitle"
+                )
+                responseJson.put("ok", true).put("steps_count", stepList.size)
+            }
+            "update_mission_step" -> {
+                val order = call.args.optInt("step_order", 1)
+                val status = call.args.optString("status", "DONE")
+                val note = call.args.optString("note", "")
+                memoryLogger.markMissionStep(queueId, order, status, note)
+                AgentRuntimeState.addFeedItem(
+                    FeedItemType.ACTION_MILESTONE,
+                    "☑️ चरण $order -> $status${if (note.isNotBlank()) " ($note)" else ""}"
+                )
+                responseJson.put("ok", true)
             }
             "update_memory" -> {
-                val step = call.args.optString("step_summary", "")
+                val summary = call.args.optString("step_summary", "")
                 val next = call.args.optString("next_action", "")
-                val saved = call.args.optString("saved_data", "")
-                GkAiAgentApp.instance.memoryLogger.updateMemory(queueId, goal, step, next, saved)
-                activeLifecycleManager?.recordActionMilestone(step)
-                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "🧠 मेमोरी सेव: $step")
+                val data = call.args.optString("saved_data", "")
+                activeLifecycleManager?.recordActionMilestone("$summary -> $next")
+                memoryLogger.updateMemory(
+                    queueId = queueId,
+                    mainGoal = mainGoal,
+                    stepSummary = summary,
+                    nextAction = next,
+                    savedData = data,
+                    resetCount = activeLifecycleManager?.getResetCount() ?: 0
+                )
                 responseJson.put("ok", true)
             }
             "pause_for_human" -> {
-                val reason = call.args.optString("reason", "वेरिफ़िकेशन आवश्यक")
-                a11y?.setKillSwitchPaused(reason)
+                val reason = call.args.optString("reason", "मानवीय सत्यापन आवश्यक")
+                onPausedForHuman()
+                acc?.setKillSwitchPaused(reason)
                 AgentRuntimeState.setState(LiveConnectionState.PAUSED_NEEDS_HUMAN, reason)
-                AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "🛡️ $reason")
-                responseJson.put("ok", true).put("status", "paused_for_human")
+                AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "⏸️ $reason")
+                memoryLogger.setActiveMissionStatus(queueId, "PAUSED_HUMAN")
+                responseJson.put("ok", true).put("paused", true)
                 activeLiveClient?.sendToolResponse(call.id, call.name, responseJson)
+                if (isUnattendedSchedule) {
+                    serviceScope.launch {
+                        delay(HITL_UNATTENDED_GRACE_MS)
+                        if (!completionSignal.isCompleted) {
+                            completionSignal.complete(TaskQueueStatus.NEEDS_HUMAN_REVIEW to reason)
+                        }
+                    }
+                }
                 return
             }
             "task_complete" -> {
                 val summary = call.args.optString("summary", "कार्य पूर्ण हुआ।")
+                if (!isUnattendedSchedule) {
+                    // Manual Live mode NEVER terminates on AI's task_complete!
+                    AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "✅ $summary (Jarvis अभी सक्रिय है)")
+                    responseJson.put("ok", true)
+                        .put("session_status", "stay_active_listening")
+                        .put("note", "Keep session open and wait for the user's next instruction.")
+                    activeLiveClient?.sendToolResponse(call.id, call.name, responseJson)
+                    AgentRuntimeState.setState(LiveConnectionState.CONNECTED_LISTENING, "Jarvis लाइव • सुन रहा हूँ")
+                    return
+                }
+                val remaining = memoryLogger.countRemainingSteps(queueId)
+                if (remaining > 0) {
+                    responseJson.put("ok", false)
+                        .put("error", "अभी $remaining उप-कार्य बाकी हैं। कृपया पहले उन्हें पूरा करें।")
+                    activeLiveClient?.sendToolResponse(call.id, call.name, responseJson)
+                    return
+                }
+                memoryLogger.setActiveMissionStatus(queueId, "COMPLETED")
                 AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "✅ $summary")
                 responseJson.put("ok", true)
                 activeLiveClient?.sendToolResponse(call.id, call.name, responseJson)
                 completionSignal.complete(TaskQueueStatus.COMPLETED to summary)
                 return
             }
-            else -> responseJson.put("ok", false).put("error", "Unknown tool: ${call.name}")
+            else -> {
+                responseJson.put("ok", false).put("error", "Unknown tool ${call.name}")
+            }
         }
 
         activeLiveClient?.sendToolResponse(call.id, call.name, responseJson)
-        AgentRuntimeState.setState(LiveConnectionState.CONNECTED_LISTENING, "लाइव • सुन रहा हूँ")
+        if (AgentRuntimeState.isSessionActive.value) {
+            AgentRuntimeState.setState(LiveConnectionState.CONNECTED_LISTENING, "Jarvis लाइव • सुन रहा हूँ")
+        }
     }
 
     private fun stopActiveLiveTransport() {
         activeLifecycleManager?.stopSession()
         activeLifecycleManager = null
-        activeLiveClient?.closeCleanly()
-        activeLiveClient = null
         activeAudioEngine?.stop()
         activeAudioEngine = null
-    }
-
-    private fun triggerWakeBridgeFullScreenIntent(taskTitle: String) {
-        val wakeIntent = Intent(this, WakeBridgeActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
-        val pi = PendingIntent.getActivity(
-            this,
-            2001,
-            wakeIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val notif = NotificationCompat.Builder(this, CHANNEL_WAKE)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("GK AI एजेंट शेड्यूल")
-            .setContentText("शेड्यूल शुरू: $taskTitle")
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setFullScreenIntent(pi, true)
-            .setAutoCancel(true)
-            .build()
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(WAKE_NOTIFICATION_ID, notif)
+        activeLiveClient?.closeCleanly()
+        activeLiveClient = null
     }
 
     private fun acquireCpuWakeLock() {
         if (wakeLock?.isHeld == true) return
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GkAiAgent::UnattendedCpuLock")
-            .apply { acquire(12 * 60 * 60 * 1000L) }
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GkAiAgent::JarvisWakeLock").apply {
+            acquire(12 * 60 * 60 * 1000L)
+        }
     }
 
     private fun releaseCpuWakeLock() {
-        try {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
-        } catch (_: Throwable) {
+        if (wakeLock?.isHeld == true) {
+            try {
+                wakeLock?.release()
+            } catch (_: Throwable) {
+            }
         }
         wakeLock = null
+    }
+
+    private fun triggerWakeBridgeFullScreenIntent(taskTitle: String) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val wakeIntent = Intent(this, WakeBridgeActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val fullScreenPendingIntent = PendingIntent.getActivity(
+            this,
+            5001,
+            wakeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val canFullScreen = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+            nm.canUseFullScreenIntent()
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_WAKE_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("GK Jarvis कार्य प्रारंभ")
+            .setContentText(taskTitle)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setAutoCancel(true)
+        if (canFullScreen) {
+            builder.setFullScreenIntent(fullScreenPendingIntent, true)
+        } else {
+            builder.setContentIntent(fullScreenPendingIntent)
+        }
+        nm.notify(WAKE_NOTIFICATION_ID, builder.build())
     }
 
     private fun updateNotification(title: String, queuedCount: Int) {
@@ -609,55 +927,72 @@ class AgentForegroundService : Service() {
         nm.notify(NOTIFICATION_ID, buildNotification(title, queuedCount))
     }
 
-    private fun buildNotification(runningTitle: String, queuedCount: Int): Notification {
-        val openAppPi = PendingIntent.getActivity(
+    private fun buildNotification(title: String, queuedCount: Int): Notification {
+        val openAppIntent = PendingIntent.getActivity(
             this,
-            1001,
+            0,
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val stopPi = PendingIntent.getService(
+        val stopIntent = PendingIntent.getService(
             this,
-            1002,
-            Intent(this, AgentForegroundService::class.java).setAction(ACTION_EMERGENCY_STOP),
+            1,
+            Intent(this, AgentForegroundService::class.java).apply { action = ACTION_EMERGENCY_STOP },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val text = if (queuedCount > 0) "$runningTitle • कतार में $queuedCount कार्य" else runningTitle
-        return NotificationCompat.Builder(this, CHANNEL_MAIN)
+        val contentText = if (queuedCount > 0) {
+            "प्रतीक्षा सूची में $queuedCount और कार्य"
+        } else {
+            "24×7 स्वायत्त Jarvis मोड सक्रिय"
+        }
+        return NotificationCompat.Builder(this, CHANNEL_SERVICE_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("GK AI एजेंट")
-            .setContentText(text)
+            .setContentTitle(title)
+            .setContentText(contentText)
             .setOngoing(true)
-            .setContentIntent(openAppPi)
-            .addAction(android.R.drawable.ic_media_pause, "बंद करें", stopPi)
+            .setContentIntent(openAppIntent)
+            .addAction(android.R.drawable.ic_delete, "तुरंत बंद करें", stopIntent)
             .build()
     }
 
     private fun createNotificationChannels() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_MAIN, "GK AI एजेंट सेवा", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(
+                CHANNEL_SERVICE_ID,
+                "GK Jarvis 24x7 सेवा",
+                NotificationManager.IMPORTANCE_LOW
+            )
         )
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_WAKE, "शेड्यूल वेक अलर्ट", NotificationManager.IMPORTANCE_HIGH)
+            NotificationChannel(
+                CHANNEL_WAKE_ID,
+                "शेड्यूल वेक और सुरक्षा अलर्ट",
+                NotificationManager.IMPORTANCE_HIGH
+            )
         )
     }
 
     companion object {
-        private const val CHANNEL_MAIN = "gk_agent_main"
-        private const val CHANNEL_WAKE = "gk_agent_wake"
-        private const val NOTIFICATION_ID = 4201
-        private const val WAKE_NOTIFICATION_ID = 4202
+        private const val CHANNEL_SERVICE_ID = "gk_agent_fgs_channel"
+        private const val CHANNEL_WAKE_ID = "gk_agent_wake_channel"
+        private const val NOTIFICATION_ID = 1001
+        private const val WAKE_NOTIFICATION_ID = 1002
+        private const val TAMPER_NOTIFICATION_ID = 1003
+        private const val HITL_UNATTENDED_GRACE_MS = 3 * 60 * 1000L
 
-        const val ACTION_EMERGENCY_STOP = "com.gkhackter.aiagent.EMERGENCY_STOP"
-        const val ACTION_START_MANUAL_LIVE = "com.gkhackter.aiagent.START_MANUAL_LIVE"
-        const val ACTION_SEND_TEXT_COMMAND = "com.gkhackter.aiagent.SEND_TEXT_COMMAND"
-        const val ACTION_ENQUEUE_SCHEDULE = "com.gkhackter.aiagent.ENQUEUE_SCHEDULE"
-        const val ACTION_TOGGLE_MUTE = "com.gkhackter.aiagent.TOGGLE_MUTE"
+        const val ACTION_START_MANUAL_LIVE = "com.gkhackter.aiagent.ACTION_START_MANUAL_LIVE"
+        const val ACTION_SEND_TEXT_COMMAND = "com.gkhackter.aiagent.ACTION_SEND_TEXT_COMMAND"
+        const val ACTION_TOGGLE_MUTE = "com.gkhackter.aiagent.ACTION_TOGGLE_MUTE"
+        const val ACTION_TOGGLE_SILENT_MODE = "com.gkhackter.aiagent.ACTION_TOGGLE_SILENT_MODE"
+        const val ACTION_ENQUEUE_SCHEDULE = "com.gkhackter.aiagent.ACTION_ENQUEUE_SCHEDULE"
+        const val ACTION_EMERGENCY_STOP = "com.gkhackter.aiagent.ACTION_EMERGENCY_STOP"
 
         const val EXTRA_TASK_TITLE = "extra_task_title"
         const val EXTRA_TASK_PROMPT = "extra_task_prompt"
         const val EXTRA_MAX_MINUTES = "extra_max_minutes"
+        const val EXTRA_SCHEDULE_ID = "extra_schedule_id"
+        const val EXTRA_MODE_TYPE = "extra_mode_type"
 
         fun startManualLive(context: Context, initialPrompt: String = "") {
             val intent = Intent(context, AgentForegroundService::class.java).apply {
@@ -676,23 +1011,58 @@ class AgentForegroundService : Service() {
         }
 
         fun toggleMute(context: Context) {
-            val intent = Intent(context, AgentForegroundService::class.java).setAction(ACTION_TOGGLE_MUTE)
-            context.startService(intent)
+            val intent = Intent(context, AgentForegroundService::class.java).apply {
+                action = ACTION_TOGGLE_MUTE
+            }
+            try {
+                context.startForegroundService(intent)
+            } catch (_: Throwable) {
+                context.startService(intent)
+            }
         }
 
-        fun enqueueTask(context: Context, title: String, prompt: String, maxMinutes: Int = 60) {
+        fun toggleSilentLibraryMode(context: Context) {
+            val intent = Intent(context, AgentForegroundService::class.java).apply {
+                action = ACTION_TOGGLE_SILENT_MODE
+            }
+            try {
+                context.startForegroundService(intent)
+            } catch (_: Throwable) {
+                context.startService(intent)
+            }
+        }
+
+        fun enqueueTask(
+            context: Context,
+            title: String,
+            prompt: String,
+            maxMinutes: Int = 60,
+            scheduleId: Long? = null,
+            modeType: String = AgentModeType.MODE_1_AI_CONTROL.name
+        ) {
             val intent = Intent(context, AgentForegroundService::class.java).apply {
                 action = ACTION_ENQUEUE_SCHEDULE
                 putExtra(EXTRA_TASK_TITLE, title)
                 putExtra(EXTRA_TASK_PROMPT, prompt)
                 putExtra(EXTRA_MAX_MINUTES, maxMinutes)
+                if (scheduleId != null) putExtra(EXTRA_SCHEDULE_ID, scheduleId)
+                putExtra(EXTRA_MODE_TYPE, modeType)
             }
             context.startForegroundService(intent)
         }
 
         fun stopAll(context: Context) {
-            val intent = Intent(context, AgentForegroundService::class.java).setAction(ACTION_EMERGENCY_STOP)
-            context.startService(intent)
+            val intent = Intent(context, AgentForegroundService::class.java).apply {
+                action = ACTION_EMERGENCY_STOP
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Throwable) {
+                try {
+                    context.startForegroundService(intent)
+                } catch (_: Throwable) {
+                }
+            }
         }
     }
 }

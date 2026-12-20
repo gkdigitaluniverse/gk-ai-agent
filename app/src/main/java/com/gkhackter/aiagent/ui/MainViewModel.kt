@@ -14,14 +14,18 @@ import com.gkhackter.aiagent.GkAiAgentApp
 import com.gkhackter.aiagent.agent.AgentFeedItem
 import com.gkhackter.aiagent.agent.AgentRuntimeState
 import com.gkhackter.aiagent.agent.FeedItemType
+import com.gkhackter.aiagent.agent.JarvisVisualState
 import com.gkhackter.aiagent.agent.LiveConnectionState
+import com.gkhackter.aiagent.agent.MissionStepUi
 import com.gkhackter.aiagent.agent.RecurrenceCalculator
+import com.gkhackter.aiagent.api.ApiKeyStatusSnapshot
 import com.gkhackter.aiagent.api.GeminiPlannerClient
 import com.gkhackter.aiagent.api.ModelFailoverManager
 import com.gkhackter.aiagent.api.SupabaseRealtimeBridge
 import com.gkhackter.aiagent.data.RecurrenceType
 import com.gkhackter.aiagent.data.ScheduleEntity
 import com.gkhackter.aiagent.data.TaskQueueEntity
+import com.gkhackter.aiagent.security.ApiKeyEntry
 import com.gkhackter.aiagent.service.AgentAccessibilityService
 import com.gkhackter.aiagent.service.AgentForegroundService
 import com.gkhackter.aiagent.service.ScheduleAlarmManager
@@ -53,12 +57,8 @@ data class PermissionStatusSnapshot(
         ).count { it }
 
     val totalCount: Int = 7
-
-    val allReady: Boolean
-        get() = readyCount == totalCount
-
-    val coreLiveReady: Boolean
-        get() = accessibilityEnabled && overlayEnabled && micEnabled
+    val allReady: Boolean get() = readyCount == totalCount
+    val coreLiveReady: Boolean get() = accessibilityEnabled && overlayEnabled && micEnabled
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -66,17 +66,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as GkAiAgentApp
     private val dao = app.database.agentDao()
     private val prefs = app.securePrefs
+    private val keyPool = app.apiKeyPoolManager
     private val failover = ModelFailoverManager(prefs)
-    private val plannerClient = GeminiPlannerClient(failover)
+    private val plannerClient = GeminiPlannerClient(failover, keyPool)
     private val supabaseBridge = SupabaseRealtimeBridge(prefs)
 
-    // Live reactive agent runtime state
+    // Live reactive Jarvis runtime state
     val connectionState: StateFlow<LiveConnectionState> = AgentRuntimeState.connectionState
+    val visualState: StateFlow<JarvisVisualState> = AgentRuntimeState.visualState
     val statusBanner: StateFlow<String> = AgentRuntimeState.statusBanner
     val activeModel: StateFlow<String> = AgentRuntimeState.activeModel
+    val activeKeyLabel: StateFlow<String> = AgentRuntimeState.activeKeyLabel
     val lastError: StateFlow<String?> = AgentRuntimeState.lastError
     val isMicMuted: StateFlow<Boolean> = AgentRuntimeState.isMicMuted
+    val isSilentLibraryMode: StateFlow<Boolean> = AgentRuntimeState.isSilentLibraryMode
+    val isAntiTheftEnabled: StateFlow<Boolean> = AgentRuntimeState.isAntiTheftEnabled
+    val selectedVoiceName: StateFlow<String> = AgentRuntimeState.selectedVoiceName
     val isSessionActive: StateFlow<Boolean> = AgentRuntimeState.isSessionActive
+    val liveCaption: StateFlow<String> = AgentRuntimeState.liveCaption
+    val currentStepLabel: StateFlow<String> = AgentRuntimeState.currentStepLabel
+    val audioAmplitude: StateFlow<Float> = AgentRuntimeState.audioAmplitude
+    val totalTokensUsed: StateFlow<Long> = AgentRuntimeState.totalTokensUsed
+    val missionSteps: StateFlow<List<MissionStepUi>> = AgentRuntimeState.missionSteps
     val liveFeed: StateFlow<List<AgentFeedItem>> = AgentRuntimeState.feed
 
     val schedules: StateFlow<List<ScheduleEntity>> = dao.observeSchedules()
@@ -99,11 +110,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _blackOverlayEnabled = MutableStateFlow(prefs.blackOverlayEnabled)
     val blackOverlayEnabled: StateFlow<Boolean> = _blackOverlayEnabled.asStateFlow()
 
+    private val _antiTheftSensitivity = MutableStateFlow(prefs.antiTheftSensitivity)
+    val antiTheftSensitivity: StateFlow<String> = _antiTheftSensitivity.asStateFlow()
+
     private val _userDisplayName = MutableStateFlow(prefs.userDisplayName)
     val userDisplayName: StateFlow<String> = _userDisplayName.asStateFlow()
 
     private val _geminiApiKey = MutableStateFlow(prefs.geminiApiKey)
     val geminiApiKey: StateFlow<String> = _geminiApiKey.asStateFlow()
+
+    private val _apiKeyPool = MutableStateFlow(prefs.getApiKeyPool())
+    val apiKeyPool: StateFlow<List<ApiKeyEntry>> = _apiKeyPool.asStateFlow()
+
+    private val _apiKeyStatuses = MutableStateFlow(keyPool.getStatusSnapshot())
+    val apiKeyStatuses: StateFlow<List<ApiKeyStatusSnapshot>> = _apiKeyStatuses.asStateFlow()
 
     private val _supabaseUrl = MutableStateFlow(prefs.supabaseUrl)
     val supabaseUrl: StateFlow<String> = _supabaseUrl.asStateFlow()
@@ -167,9 +187,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         _permissions.value = snap
         _autoPermissionClicks.value = prefs.autoPermissionClickCount
+        refreshKeyPoolState()
         if (snap.coreLiveReady) {
             prefs.setupCompleted = true
         }
+    }
+
+    private fun refreshKeyPoolState() {
+        _apiKeyPool.value = prefs.getApiKeyPool()
+        _geminiApiKey.value = prefs.geminiApiKey
+        _apiKeyStatuses.value = keyPool.getStatusSnapshot()
     }
 
     fun completeOnboarding() {
@@ -177,30 +204,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _onboardingDone.value = true
     }
 
-    fun startOrStopManualLive() {
+    /** Returns true if a new live session was started (caller can auto-minimize to Home). */
+    fun startOrStopManualLive(): Boolean {
         if (isSessionActive.value) {
             emergencyStopAll()
-            return
+            return false
         }
-        if (prefs.geminiApiKey.isBlank()) {
+        if (prefs.geminiApiKey.isBlank() && prefs.getApiKeyPool().none { it.enabled }) {
             val err = "कृपया पहले सेटिंग्स टैब में Gemini API Key सेव करें।"
             AgentRuntimeState.setState(LiveConnectionState.ERROR, err, error = err)
             AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "⚠️ $err")
-            return
+            return false
         }
-        runCatching {
+        return runCatching {
             AgentForegroundService.startManualLive(getApplication())
-        }.onFailure { e ->
+            true
+        }.getOrElse { e ->
             val err = "सर्विस शुरू नहीं हो सकी: ${e.message ?: "त्रुटि"}"
             AgentRuntimeState.setState(LiveConnectionState.ERROR, err, error = err)
             AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "⚠️ $err")
+            false
         }
     }
 
     fun sendTextCommand(command: String) {
         val clean = command.trim()
         if (clean.isEmpty()) return
-        if (prefs.geminiApiKey.isBlank()) {
+        if (prefs.geminiApiKey.isBlank() && prefs.getApiKeyPool().none { it.enabled }) {
             val err = "कृपया पहले सेटिंग्स टैब में Gemini API Key सेव करें।"
             AgentRuntimeState.setState(LiveConnectionState.ERROR, err, error = err)
             AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "⚠️ $err")
@@ -217,6 +247,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleMicMute() {
         runCatching { AgentForegroundService.toggleMute(getApplication()) }
+    }
+
+    fun setSilentLibraryMode(enabled: Boolean) {
+        prefs.silentLibraryMode = enabled
+        AgentRuntimeState.setSilentLibraryMode(enabled)
+        if (isSessionActive.value) {
+            // Sync active service immediately if needed
+            AgentRuntimeState.addFeedItem(
+                FeedItemType.SYSTEM_ALERT,
+                if (enabled) "🔇 लाइब्रेरी साइलेंट मोड चालू — लाइव जवाब स्क्रीन पर दिखेंगे।" else "🔊 आवाज़ फिर से चालू।"
+            )
+        }
+    }
+
+    fun setSelectedVoice(voice: String) {
+        prefs.selectedVoiceName = voice
+        AgentRuntimeState.setSelectedVoiceName(prefs.selectedVoiceName)
+    }
+
+    fun setAntiTheftEnabled(enabled: Boolean) {
+        prefs.antiTheftEnabled = enabled
+        AgentRuntimeState.setAntiTheftEnabled(enabled)
+    }
+
+    fun setAntiTheftSensitivity(level: String) {
+        prefs.antiTheftSensitivity = level
+        _antiTheftSensitivity.value = prefs.antiTheftSensitivity
     }
 
     fun clearLiveFeed() {
@@ -301,8 +358,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveApiKeyQuick(apiKey: String) {
         prefs.geminiApiKey = apiKey
-        _geminiApiKey.value = prefs.geminiApiKey
+        keyPool.resetKeyHealth()
+        refreshKeyPoolState()
         _apiTestMessage.value = "API Key सुरक्षित सेव हो गई ✓"
+    }
+
+    fun addApiKeyToPool(label: String, apiKey: String) {
+        if (apiKey.isBlank()) return
+        prefs.addApiKey(label, apiKey)
+        keyPool.resetKeyHealth()
+        refreshKeyPoolState()
+        _apiTestMessage.value = "नई सब्सक्रिप्शन Key पूल में जुड़ गई ✓"
+    }
+
+    fun removeApiKeyFromPool(id: String) {
+        prefs.removeApiKey(id)
+        keyPool.resetKeyHealth(id)
+        refreshKeyPoolState()
+    }
+
+    fun toggleApiKeyEnabled(id: String, enabled: Boolean) {
+        prefs.setApiKeyEnabled(id, enabled)
+        if (enabled) keyPool.resetKeyHealth(id)
+        refreshKeyPoolState()
+    }
+
+    fun testAllApiKeys() {
+        viewModelScope.launch {
+            val pool = prefs.getApiKeyPool()
+            if (pool.isEmpty()) {
+                _apiTestMessage.value = "पूल में कोई API Key नहीं है।"
+                return@launch
+            }
+            _apiTestMessage.value = "सभी ${pool.size} Keys जाँची जा रही हैं..."
+            var okCount = 0
+            for (entry in pool) {
+                if (!entry.enabled) continue
+                val res = plannerClient.verifyApiKey(entry.apiKey)
+                if (res.success) {
+                    okCount++
+                    keyPool.markKeySuccess(entry.id)
+                } else {
+                    keyPool.markKeyFailed(entry.id, res.statusCode.takeIf { it > 0 } ?: 401, res.message)
+                }
+            }
+            refreshKeyPoolState()
+            _apiTestMessage.value = "जाँच पूर्ण: $okCount/${pool.count { it.enabled }} Keys सक्रिय और तैयार हैं ✓"
+        }
     }
 
     fun saveSettings(
@@ -314,18 +416,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         plannerModels: String
     ) {
         prefs.userDisplayName = name
-        prefs.geminiApiKey = apiKey
+        if (apiKey.isNotBlank()) prefs.geminiApiKey = apiKey
         prefs.supabaseUrl = supabaseUrl
         prefs.supabaseAnonKey = supabaseAnonKey
         prefs.liveModelFailoverCsv = liveModels
         prefs.plannerModelFailoverCsv = plannerModels
 
         _userDisplayName.value = prefs.userDisplayName
-        _geminiApiKey.value = prefs.geminiApiKey
         _supabaseUrl.value = prefs.supabaseUrl
         _supabaseAnonKey.value = prefs.supabaseAnonKey
         _liveModelsCsv.value = prefs.liveModelFailoverCsv
         _plannerModelsCsv.value = prefs.plannerModelFailoverCsv
+        keyPool.resetKeyHealth()
+        refreshKeyPoolState()
         _apiTestMessage.value = "सेटिंग्स EncryptedStorage में सुरक्षित सेव हो गईं ✓"
     }
 

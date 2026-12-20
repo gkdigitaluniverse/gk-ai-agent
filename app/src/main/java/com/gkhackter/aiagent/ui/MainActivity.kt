@@ -1,5 +1,6 @@
 package com.gkhackter.aiagent.ui
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Schedule
@@ -22,6 +24,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -44,15 +47,19 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.gkhackter.aiagent.agent.JarvisVisualState
 import com.gkhackter.aiagent.ui.screens.HomeScreen
 import com.gkhackter.aiagent.ui.screens.OnboardingScreen
 import com.gkhackter.aiagent.ui.screens.SchedulerScreen
 import com.gkhackter.aiagent.ui.screens.SettingsScreen
 import com.gkhackter.aiagent.ui.screens.SetupWizardScreen
-import com.gkhackter.aiagent.ui.theme.BrandGreen
-import com.gkhackter.aiagent.ui.theme.ElectricIndigo
 import com.gkhackter.aiagent.ui.theme.ElectricIndigoSoft
 import com.gkhackter.aiagent.ui.theme.GkAiAgentTheme
+import com.gkhackter.aiagent.ui.theme.JarvisBlue
+import com.gkhackter.aiagent.ui.theme.JarvisCrimson
+import com.gkhackter.aiagent.ui.theme.JarvisCyan
+import com.gkhackter.aiagent.ui.theme.JarvisEmerald
+import com.gkhackter.aiagent.ui.theme.JarvisGold
 import com.gkhackter.aiagent.ui.theme.ObsidianBg
 import com.gkhackter.aiagent.ui.theme.ObsidianSurface
 import com.gkhackter.aiagent.ui.theme.TextMuted
@@ -61,9 +68,23 @@ import com.gkhackter.aiagent.ui.theme.TextPrimary
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val minimizeToHome: () -> Unit = {
+            try {
+                val moved = moveTaskToBack(true)
+                if (!moved) {
+                    startActivity(
+                        Intent(Intent.ACTION_MAIN).apply {
+                            addCategory(Intent.CATEGORY_HOME)
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        }
+                    )
+                }
+            } catch (_: Throwable) {
+            }
+        }
         setContent {
             GkAiAgentTheme {
-                GkAiAgentRoot()
+                GkAiAgentRoot(onMinimizeToHome = minimizeToHome)
             }
         }
     }
@@ -71,9 +92,13 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GkAiAgentRoot(viewModel: MainViewModel = viewModel()) {
+fun GkAiAgentRoot(
+    viewModel: MainViewModel = viewModel(),
+    onMinimizeToHome: () -> Unit = {}
+) {
     val onboardingDone by viewModel.onboardingDone.collectAsState()
-    val isSessionActive by viewModel.isSessionActive.collectAsState()
+    val visualState by viewModel.visualState.collectAsState()
+    val activeKeyLabel by viewModel.activeKeyLabel.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner) {
@@ -94,12 +119,20 @@ fun GkAiAgentRoot(viewModel: MainViewModel = viewModel()) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
     val navItemColors = NavigationBarItemDefaults.colors(
-        selectedIconColor = Color.White,
+        selectedIconColor = JarvisCyan,
         selectedTextColor = TextPrimary,
         indicatorColor = ElectricIndigoSoft,
         unselectedIconColor = TextMuted,
         unselectedTextColor = TextMuted
     )
+
+    val statusDotColor = when (visualState) {
+        JarvisVisualState.CONNECTED_LISTENING -> JarvisCyan
+        JarvisVisualState.THINKING_ACTING -> JarvisGold
+        JarvisVisualState.SPEAKING -> JarvisEmerald
+        JarvisVisualState.TAMPER_ALERT -> JarvisCrimson
+        JarvisVisualState.PAUSED_MUTED -> JarvisBlue
+    }
 
     Scaffold(
         containerColor = ObsidianBg,
@@ -118,8 +151,23 @@ fun GkAiAgentRoot(viewModel: MainViewModel = viewModel()) {
                             modifier = Modifier
                                 .size(9.dp)
                                 .clip(CircleShape)
-                                .background(if (isSessionActive) BrandGreen else ElectricIndigo)
+                                .background(statusDotColor)
                         )
+                        if (activeKeyLabel.isNotBlank()) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = ElectricIndigoSoft.copy(alpha = 0.7f)
+                            ) {
+                                Text(
+                                    text = activeKeyLabel.take(16),
+                                    color = JarvisCyan,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -177,7 +225,8 @@ fun GkAiAgentRoot(viewModel: MainViewModel = viewModel()) {
                         selectedTab = 2
                         viewModel.refreshPermissions()
                     },
-                    onOpenSettings = { selectedTab = 3 }
+                    onOpenSettings = { selectedTab = 3 },
+                    onMinimizeToHome = onMinimizeToHome
                 )
                 1 -> SchedulerScreen(viewModel = viewModel)
                 2 -> SetupWizardScreen(viewModel = viewModel)

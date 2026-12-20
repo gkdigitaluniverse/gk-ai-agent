@@ -18,14 +18,17 @@ interface OrchestratorHardwareBridge {
     fun updateNotificationStatus(runningTitle: String, queuedCount: Int)
     suspend fun executeTask(task: TaskQueueEntity): Pair<TaskQueueStatus, String>
     fun deactivateOverlayAndSleepDevice()
+    fun cleanupOverlayWithoutLocking() {
+        deactivateOverlayAndSleepDevice()
+    }
 }
 
 /**
  * Non-Preemptive FIFO Task Queue Orchestrator with Single-Worker Mutex:
  * - Never interrupts a RUNNING task when a new scheduled alarm arrives.
- * - Enqueues new triggers in Room task_queue (ORDER BY enqueuedAtMs ASC).
- * - Immediately starts the next QUEUED task on completion without sleeping in between.
- * - Triggers Auto-Sleep (remove overlay + release WakeLock + GLOBAL_ACTION_LOCK_SCREEN) only when queue is empty.
+ * - Keeps screen awake across all queued tasks; auto-locks ONLY when the unattended queue
+ *   empties naturally OR when Smart Anti-Theft tamper detection triggers.
+ * - Freezes cleanly on PAUSED_TAMPER_LOCK so unauthorized touch never advances queued tasks.
  */
 class AgentOrchestrator(
     private val dao: AgentDao,
@@ -51,7 +54,6 @@ class AgentOrchestrator(
 
         mutex.withLock {
             if (_isBusy.value) {
-                // Non-preemptive rule: NEVER interrupt active task; just update queued count
                 hardwareBridge.updateNotificationStatus(
                     _activeTaskTitle.value ?: "कार्य चल रहा है",
                     pendingCount
@@ -65,17 +67,32 @@ class AgentOrchestrator(
         return insertedId
     }
 
-    fun emergencyStopAll() {
+    fun emergencyStopAll(lockScreen: Boolean = false) {
         activeWorkerJob?.cancel()
         activeWorkerJob = null
         _isBusy.value = false
         _activeTaskTitle.value = null
-        hardwareBridge.deactivateOverlayAndSleepDevice()
+        scope.launch {
+            try {
+                dao.markRunningTasksStatus(
+                    status = TaskQueueStatus.FAILED.name,
+                    summary = "यूज़र द्वारा स्टॉप किया गया।",
+                    finishedAt = System.currentTimeMillis()
+                )
+            } catch (_: Throwable) {
+            }
+        }
+        if (lockScreen) {
+            hardwareBridge.deactivateOverlayAndSleepDevice()
+        } else {
+            hardwareBridge.cleanupOverlayWithoutLocking()
+        }
     }
 
     private fun startQueueDrainLoop() {
         activeWorkerJob = scope.launch {
             var wokeDevice = false
+            var pausedByTamper = false
             try {
                 while (true) {
                     val nextTask = dao.getNextQueuedTask() ?: break
@@ -96,7 +113,6 @@ class AgentOrchestrator(
                         hardwareBridge.updateNotificationStatus(running.title, remainingAfterThis)
                     }
 
-                    // Watchdog enforces maxDurationMinutes so one stuck task never blocks 12h queue
                     val watchdogMs = running.maxDurationMinutes.coerceAtLeast(1) * 60_000L
                     var finalStatus = TaskQueueStatus.COMPLETED
                     var summary = "कार्य सफलतापूर्वक पूर्ण हुआ।"
@@ -124,6 +140,11 @@ class AgentOrchestrator(
                             resultSummary = summary
                         )
                     )
+
+                    if (finalStatus == TaskQueueStatus.PAUSED_TAMPER_LOCK) {
+                        pausedByTamper = true
+                        break
+                    }
                 }
             } finally {
                 mutex.withLock {
@@ -132,8 +153,13 @@ class AgentOrchestrator(
                     _queuedCount.value = 0
                 }
                 if (wokeDevice) {
-                    // Step 5: Empty queue -> Auto-Sleep
-                    hardwareBridge.deactivateOverlayAndSleepDevice()
+                    if (pausedByTamper) {
+                        // Already locked immediately by tamper handler; just clean up overlays
+                        hardwareBridge.cleanupOverlayWithoutLocking()
+                    } else {
+                        // Empty queue after scheduled work -> Auto-Sleep & Lock
+                        hardwareBridge.deactivateOverlayAndSleepDevice()
+                    }
                 }
             }
         }

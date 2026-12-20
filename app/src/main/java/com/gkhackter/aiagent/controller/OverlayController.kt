@@ -1,21 +1,45 @@
 package com.gkhackter.aiagent.controller
 
+import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RadialGradient
+import android.graphics.Shader
+import android.graphics.SweepGradient
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.gkhackter.aiagent.GkAiAgentApp
+import com.gkhackter.aiagent.agent.AgentRuntimeState
+import com.gkhackter.aiagent.agent.JarvisVisualState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 enum class KillSwitchColorState {
     GREEN_ACTIVE,
@@ -24,21 +48,44 @@ enum class KillSwitchColorState {
 }
 
 /**
- * Thread-safe WindowManager overlay controller:
- * - Always runs WindowManager operations on the Main thread inside try/catch so AccessibilityService NEVER crashes.
- * - Prefers TYPE_APPLICATION_OVERLAY when SYSTEM_ALERT_WINDOW is granted (prevents OEM AccessibilityService kills),
- *   falling back to TYPE_ACCESSIBILITY_OVERLAY only when needed.
+ * Opensky / Jarvis Floating Overlay Controller:
+ * 1. Persistent Draggable Glowing Blue Jarvis Orb (56dp) with live animated state rings
+ *    (Blue-Cyan Listening, Purple-Gold Thinking/Acting, Emerald Speaking, Slate Paused, Red Tamper),
+ *    edge-snap physics, and FLAG_KEEP_SCREEN_ON so active sessions NEVER auto-lock.
+ * 2. Expandable Compact Quick-Control Pill (Pause/Resume, Library Silent Mode, Quick Text Command, Stop).
+ * 3. Live On-Screen Response & Action Caption Pill (non-touch-blocking) at bottom safe area so
+ *    multi-hour tasks can be monitored silently in a library without turning on loudspeaker volume.
+ * 4. Momentarily hides ALL overlays during captureCompressedScreenshot() so vision sees clean apps.
  */
 class OverlayController(
     private val context: Context,
-    private val onEmergencyStopClicked: () -> Unit
+    private val onEmergencyStopClicked: () -> Unit,
+    private val onPauseResumeClicked: () -> Unit = {},
+    private val onSilentToggleClicked: () -> Unit = {},
+    private val onQuickCommandSubmitted: (String) -> Unit = {}
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val overlayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
     private var blackOverlayView: View? = null
-    private var pillContainer: LinearLayout? = null
-    private var statusDotView: View? = null
-    private var statusLabelView: TextView? = null
+    private var orbView: JarvisOrbView? = null
+    private var orbParams: WindowManager.LayoutParams? = null
+
+    private var controlPillView: LinearLayout? = null
+    private var controlPillParams: WindowManager.LayoutParams? = null
+    private var quickInputRow: LinearLayout? = null
+    private var quickEditText: EditText? = null
+    private var pauseBtnView: TextView? = null
+    private var silentBtnView: TextView? = null
+
+    private var captionPillView: LinearLayout? = null
+    private var captionDotView: View? = null
+    private var captionStepView: TextView? = null
+    private var captionTextView: TextView? = null
+
+    private var stateCollectorJob: Job? = null
+    private var autoCollapseRunnable: Runnable? = null
 
     private val _killSwitchState = MutableStateFlow(KillSwitchColorState.RED_STOPPED)
     val killSwitchState: StateFlow<KillSwitchColorState> = _killSwitchState.asStateFlow()
@@ -92,8 +139,12 @@ class OverlayController(
 
     fun setBlackOverlayMomentarilyHidden(hidden: Boolean) {
         mainHandler.post {
+            val vis = if (hidden) View.INVISIBLE else View.VISIBLE
             try {
-                blackOverlayView?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+                blackOverlayView?.visibility = vis
+                orbView?.visibility = vis
+                captionPillView?.visibility = if (hidden) View.INVISIBLE else computeCaptionVisibility()
+                if (hidden) controlPillView?.visibility = View.INVISIBLE
             } catch (_: Throwable) {
             }
         }
@@ -114,129 +165,611 @@ class OverlayController(
 
     fun showKillSwitch(
         state: KillSwitchColorState,
-        statusLabel: String = "GK एजेंट सक्रिय",
+        statusLabel: String = "Jarvis सक्रिय",
         useAccessibilityOverlay: Boolean = false
     ) {
         mainHandler.post {
             _killSwitchState.value = state
-            if (pillContainer != null) {
-                updatePillUi(state, statusLabel)
-                return@post
-            }
             val type = resolveOverlayType(useAccessibilityOverlay) ?: return@post
-
-            val d = context.resources.displayMetrics.density
-            val container = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding((12 * d).toInt(), (8 * d).toInt(), (8 * d).toInt(), (8 * d).toInt())
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = 24 * d
-                    setColor(Color.parseColor("#E60F172A"))
-                    setStroke((1.2f * d).toInt(), Color.parseColor("#6366F1"))
-                }
+            if (orbView == null) {
+                addJarvisOrb(type)
             }
-
-            val dot = View(context).apply {
-                val size = (10 * d).toInt()
-                layoutParams = LinearLayout.LayoutParams(size, size).apply {
-                    marginEnd = (8 * d).toInt()
-                }
+            if (captionPillView == null) {
+                addCaptionPill(type)
             }
-
-            val label = TextView(context).apply {
-                text = statusLabel
-                textSize = 12f
-                setTextColor(Color.parseColor("#F8FAFC"))
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                maxWidth = (180 * d).toInt()
+            if (statusLabel.isNotBlank()) {
+                captionStepView?.text = statusLabel
             }
-
-            val stopBtn = TextView(context).apply {
-                text = "बंद"
-                textSize = 11f
-                setTextColor(Color.WHITE)
-                setPadding((10 * d).toInt(), (4 * d).toInt(), (10 * d).toInt(), (4 * d).toInt())
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = 14 * d
-                    setColor(Color.parseColor("#DC2626"))
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginStart = (10 * d).toInt()
-                }
-                setOnClickListener {
-                    updateKillSwitchState(KillSwitchColorState.RED_STOPPED, "बंद किया गया")
-                    onEmergencyStopClicked()
-                }
-            }
-
-            container.addView(dot)
-            container.addView(label)
-            container.addView(stopBtn)
-
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                type,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                y = (42 * d).toInt()
-            }
-
-            try {
-                windowManager.addView(container, params)
-                pillContainer = container
-                statusDotView = dot
-                statusLabelView = label
-                updatePillUi(state, statusLabel)
-            } catch (_: Throwable) {
-            }
+            startObservingRuntimeState()
         }
     }
 
     fun updateKillSwitchState(state: KillSwitchColorState, statusLabel: String? = null) {
         mainHandler.post {
             _killSwitchState.value = state
-            updatePillUi(state, statusLabel)
+            if (!statusLabel.isNullOrBlank()) {
+                captionStepView?.text = statusLabel
+                captionPillView?.visibility = View.VISIBLE
+            }
+            val mappedVisual = when (state) {
+                KillSwitchColorState.GREEN_ACTIVE -> AgentRuntimeState.visualState.value
+                KillSwitchColorState.YELLOW_PAUSED_NEEDS_HUMAN -> JarvisVisualState.TAMPER_ALERT
+                KillSwitchColorState.RED_STOPPED -> JarvisVisualState.PAUSED_MUTED
+            }
+            orbView?.setVisualState(mappedVisual)
         }
     }
 
     fun removeKillSwitch() {
         mainHandler.post {
-            pillContainer?.let {
-                try {
-                    windowManager.removeView(it)
-                } catch (_: Throwable) {
-                }
-            }
-            pillContainer = null
-            statusDotView = null
-            statusLabelView = null
+            autoCollapseRunnable?.let { mainHandler.removeCallbacks(it) }
+            stateCollectorJob?.cancel()
+            stateCollectorJob = null
+            orbView?.stopAnimator()
+            removeViewSafe(controlPillView)
+            removeViewSafe(captionPillView)
+            removeViewSafe(orbView)
+            controlPillView = null
+            controlPillParams = null
+            quickInputRow = null
+            quickEditText = null
+            captionPillView = null
+            captionDotView = null
+            captionStepView = null
+            captionTextView = null
+            orbView = null
+            orbParams = null
             _killSwitchState.value = KillSwitchColorState.RED_STOPPED
         }
     }
 
-    private fun updatePillUi(state: KillSwitchColorState, statusLabel: String?) {
-        val dotColor = when (state) {
-            KillSwitchColorState.GREEN_ACTIVE -> Color.parseColor("#22C55E")
-            KillSwitchColorState.YELLOW_PAUSED_NEEDS_HUMAN -> Color.parseColor("#F59E0B")
-            KillSwitchColorState.RED_STOPPED -> Color.parseColor("#EF4444")
+    fun shutdown() {
+        hideBlackOverlay()
+        removeKillSwitch()
+        overlayScope.cancel()
+    }
+
+    private fun addJarvisOrb(overlayType: Int) {
+        val dm = context.resources.displayMetrics
+        val d = dm.density
+        val orbSizePx = (56 * d).toInt()
+        val prefs = runCatching { GkAiAgentApp.instance.securePrefs }.getOrNull()
+        val savedX = prefs?.overlayOrbX ?: -1
+        val savedY = prefs?.overlayOrbY ?: -1
+
+        val initialX = if (savedX >= 0) savedX.coerceIn(0, dm.widthPixels - orbSizePx) else dm.widthPixels - orbSizePx - (12 * d).toInt()
+        val initialY = if (savedY >= 0) savedY.coerceIn((48 * d).toInt(), dm.heightPixels - (180 * d).toInt()) else (210 * d).toInt()
+
+        val orb = JarvisOrbView(context).apply {
+            keepScreenOn = true
         }
-        statusDotView?.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(dotColor)
+        val params = WindowManager.LayoutParams(
+            orbSizePx,
+            orbSizePx,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = initialX
+            y = initialY
         }
-        if (!statusLabel.isNullOrBlank()) {
-            statusLabelView?.text = statusLabel
+
+        val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        var downRawX = 0f
+        var downRawY = 0f
+        var startX = 0
+        var startY = 0
+        var dragged = false
+
+        orb.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startX = params.x
+                    startY = params.y
+                    dragged = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - downRawX).toInt()
+                    val dy = (event.rawY - downRawY).toInt()
+                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                        dragged = true
+                        collapseControlPill()
+                    }
+                    if (dragged) {
+                        params.x = (startX + dx).coerceIn((6 * d).toInt(), dm.widthPixels - orbSizePx - (6 * d).toInt())
+                        params.y = (startY + dy).coerceIn((36 * d).toInt(), dm.heightPixels - orbSizePx - (84 * d).toInt())
+                        try {
+                            windowManager.updateViewLayout(orb, params)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!dragged) {
+                        toggleControlPill(overlayType)
+                    } else {
+                        val targetX = if (params.x + orbSizePx / 2 < dm.widthPixels / 2) {
+                            (8 * d).toInt()
+                        } else {
+                            dm.widthPixels - orbSizePx - (8 * d).toInt()
+                        }
+                        val snapAnim = ValueAnimator.ofInt(params.x, targetX).apply {
+                            duration = 180L
+                            interpolator = DecelerateInterpolator()
+                            addUpdateListener { anim ->
+                                params.x = anim.animatedValue as Int
+                                try {
+                                    if (orbView != null) windowManager.updateViewLayout(orb, params)
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        }
+                        snapAnim.start()
+                        prefs?.overlayOrbX = targetX
+                        prefs?.overlayOrbY = params.y
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        try {
+            windowManager.addView(orb, params)
+            orbView = orb
+            orbParams = params
+            orb.startAnimator()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun toggleControlPill(overlayType: Int) {
+        if (controlPillView != null) {
+            collapseControlPill()
+            return
+        }
+        val d = context.resources.displayMetrics.density
+        val dm = context.resources.displayMetrics
+        val orbP = orbParams ?: return
+
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((10 * d).toInt(), (8 * d).toInt(), (10 * d).toInt(), (8 * d).toInt())
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 24 * d
+                setColor(Color.parseColor("#EE0A1120"))
+                setStroke((1.2f * d).toInt(), Color.parseColor("#38BDF8"))
+            }
+        }
+
+        val btnRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        fun makeActionChip(label: String, bgHex: String, onClick: () -> Unit): TextView {
+            return TextView(context).apply {
+                text = label
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                setPadding((12 * d).toInt(), (8 * d).toInt(), (12 * d).toInt(), (8 * d).toInt())
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 16 * d
+                    setColor(Color.parseColor(bgHex))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginEnd = (6 * d).toInt()
+                }
+                setOnClickListener {
+                    scheduleAutoCollapse()
+                    onClick()
+                }
+            }
+        }
+
+        val pauseBtn = makeActionChip(
+            if (AgentRuntimeState.isMicMuted.value) "▶ सुनें" else "⏸ म्यूट",
+            "#1E293B"
+        ) {
+            onPauseResumeClicked()
+        }
+        pauseBtnView = pauseBtn
+
+        val silentBtn = makeActionChip(
+            if (AgentRuntimeState.isSilentLibraryMode.value) "🔇 साइलेंट" else "🔊 आवाज़",
+            "#1E293B"
+        ) {
+            onSilentToggleClicked()
+        }
+        silentBtnView = silentBtn
+
+        val cmdBtn = makeActionChip("⌨ लिखें", "#1D4ED8") {
+            expandQuickCommandInput()
+        }
+
+        val stopBtn = makeActionChip("■ बंद", "#DC2626") {
+            collapseControlPill()
+            onEmergencyStopClicked()
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = 0
+        }
+
+        btnRow.addView(pauseBtn)
+        btnRow.addView(silentBtn)
+        btnRow.addView(cmdBtn)
+        btnRow.addView(stopBtn)
+        root.addView(btnRow)
+
+        val inputRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(0, (8 * d).toInt(), 0, 0)
+        }
+        val edit = EditText(context).apply {
+            hint = "Jarvis को कमांड लिखें..."
+            setHintTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            maxLines = 2
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setPadding((10 * d).toInt(), (8 * d).toInt(), (10 * d).toInt(), (8 * d).toInt())
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 14 * d
+                setColor(Color.parseColor("#17233D"))
+                setStroke((1f * d).toInt(), Color.parseColor("#334155"))
+            }
+            layoutParams = LinearLayout.LayoutParams((190 * d).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        val sendBtn = makeActionChip("भेजें", "#0284C7") {
+            val txt = edit.text?.toString()?.trim().orEmpty()
+            if (txt.isNotEmpty()) {
+                edit.setText("")
+                collapseControlPill()
+                onQuickCommandSubmitted(txt)
+            }
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).apply {
+                marginStart = (6 * d).toInt()
+                marginEnd = 0
+            }
+        }
+        inputRow.addView(edit)
+        inputRow.addView(sendBtn)
+        root.addView(inputRow)
+        quickInputRow = inputRow
+        quickEditText = edit
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = (orbP.y + (64 * d).toInt()).coerceIn((56 * d).toInt(), dm.heightPixels - (200 * d).toInt())
+        }
+
+        try {
+            windowManager.addView(root, params)
+            controlPillView = root
+            controlPillParams = params
+            scheduleAutoCollapse()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun expandQuickCommandInput() {
+        autoCollapseRunnable?.let { mainHandler.removeCallbacks(it) }
+        val pill = controlPillView ?: return
+        val params = controlPillParams ?: return
+        quickInputRow?.visibility = View.VISIBLE
+        params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        try {
+            windowManager.updateViewLayout(pill, params)
+            quickEditText?.requestFocus()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun collapseControlPill() {
+        autoCollapseRunnable?.let { mainHandler.removeCallbacks(it) }
+        removeViewSafe(controlPillView)
+        controlPillView = null
+        controlPillParams = null
+        quickInputRow = null
+        quickEditText = null
+        pauseBtnView = null
+        silentBtnView = null
+    }
+
+    private fun scheduleAutoCollapse() {
+        autoCollapseRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable { collapseControlPill() }
+        autoCollapseRunnable = r
+        mainHandler.postDelayed(r, 8_000L)
+    }
+
+    private fun addCaptionPill(overlayType: Int) {
+        val dm = context.resources.displayMetrics
+        val d = dm.density
+
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((14 * d).toInt(), (9 * d).toInt(), (14 * d).toInt(), (9 * d).toInt())
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 18 * d
+                setColor(Color.parseColor("#DF090F1E"))
+                setStroke((1f * d).toInt(), Color.parseColor("#334155"))
+            }
+        }
+
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val dot = View(context).apply {
+            val sz = (8 * d).toInt()
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                marginEnd = (8 * d).toInt()
+            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#00D4FF"))
+            }
+        }
+
+        val stepText = TextView(context).apply {
+            text = AgentRuntimeState.currentStepLabel.value.ifBlank { AgentRuntimeState.statusBanner.value }
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#38BDF8"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+
+        headerRow.addView(dot)
+        headerRow.addView(stepText)
+
+        val liveText = TextView(context).apply {
+            text = AgentRuntimeState.liveCaption.value
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#F1F5F9"))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, (3 * d).toInt(), 0, 0)
+            visibility = if (text.isNullOrBlank()) View.GONE else View.VISIBLE
+        }
+
+        container.addView(headerRow)
+        container.addView(liveText)
+
+        val params = WindowManager.LayoutParams(
+            (dm.widthPixels - (28 * d).toInt()).coerceAtLeast((240 * d).toInt()),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = (58 * d).toInt()
+        }
+
+        try {
+            windowManager.addView(container, params)
+            captionPillView = container
+            captionDotView = dot
+            captionStepView = stepText
+            captionTextView = liveText
+            container.visibility = computeCaptionVisibility()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun computeCaptionVisibility(): Int {
+        val hasContent = AgentRuntimeState.isSilentLibraryMode.value ||
+            AgentRuntimeState.liveCaption.value.isNotBlank() ||
+            AgentRuntimeState.currentStepLabel.value.isNotBlank() ||
+            AgentRuntimeState.isSessionActive.value
+        return if (hasContent) View.VISIBLE else View.GONE
+    }
+
+    private fun startObservingRuntimeState() {
+        stateCollectorJob?.cancel()
+        stateCollectorJob = overlayScope.launch {
+            launch {
+                AgentRuntimeState.visualState.collectLatest { st ->
+                    orbView?.setVisualState(st)
+                    val dotColor = when (st) {
+                        JarvisVisualState.CONNECTED_LISTENING -> Color.parseColor("#00D4FF")
+                        JarvisVisualState.THINKING_ACTING -> Color.parseColor("#F59E0B")
+                        JarvisVisualState.SPEAKING -> Color.parseColor("#10B981")
+                        JarvisVisualState.PAUSED_MUTED -> Color.parseColor("#64748B")
+                        JarvisVisualState.TAMPER_ALERT -> Color.parseColor("#EF4444")
+                    }
+                    (captionDotView?.background as? GradientDrawable)?.setColor(dotColor)
+                }
+            }
+            launch {
+                AgentRuntimeState.audioAmplitude.collectLatest { amp ->
+                    orbView?.setAudioAmplitude(amp)
+                }
+            }
+            launch {
+                AgentRuntimeState.liveCaption.collectLatest { caption ->
+                    captionTextView?.text = caption
+                    captionTextView?.visibility = if (caption.isBlank()) View.GONE else View.VISIBLE
+                    captionPillView?.visibility = computeCaptionVisibility()
+                }
+            }
+            launch {
+                AgentRuntimeState.currentStepLabel.collectLatest { step ->
+                    val display = step.ifBlank { AgentRuntimeState.statusBanner.value }
+                    captionStepView?.text = display
+                    captionPillView?.visibility = computeCaptionVisibility()
+                }
+            }
+            launch {
+                AgentRuntimeState.statusBanner.collectLatest { banner ->
+                    if (AgentRuntimeState.currentStepLabel.value.isBlank()) {
+                        captionStepView?.text = banner
+                    }
+                }
+            }
+            launch {
+                AgentRuntimeState.isMicMuted.collectLatest { muted ->
+                    pauseBtnView?.text = if (muted) "▶ सुनें" else "⏸ म्यूट"
+                }
+            }
+            launch {
+                AgentRuntimeState.isSilentLibraryMode.collectLatest { silent ->
+                    silentBtnView?.text = if (silent) "🔇 साइलेंट" else "🔊 आवाज़"
+                    captionPillView?.visibility = computeCaptionVisibility()
+                }
+            }
+        }
+    }
+
+    private fun removeViewSafe(view: View?) {
+        view ?: return
+        try {
+            windowManager.removeView(view)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Custom Canvas-drawn Glowing Jarvis Orb with rotating SweepGradient energy ring
+     * and audio-reactive core aura.
+     */
+    private class JarvisOrbView(context: Context) : View(context) {
+        private var visualState: JarvisVisualState = JarvisVisualState.CONNECTED_LISTENING
+        private var amplitude: Float = 0f
+        private var rotationDeg: Float = 0f
+
+        private val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+        }
+        private val sweepMatrix = Matrix()
+
+        private val animator = ValueAnimator.ofFloat(0f, 360f).apply {
+            duration = 2200L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                rotationDeg = it.animatedValue as Float
+                invalidate()
+            }
+        }
+
+        fun startAnimator() {
+            if (!animator.isStarted) animator.start()
+        }
+
+        fun stopAnimator() {
+            animator.cancel()
+        }
+
+        fun setVisualState(state: JarvisVisualState) {
+            if (visualState == state) return
+            visualState = state
+            animator.duration = when (state) {
+                JarvisVisualState.THINKING_ACTING -> 1100L
+                JarvisVisualState.TAMPER_ALERT -> 650L
+                JarvisVisualState.PAUSED_MUTED -> 4500L
+                else -> 2200L
+            }
+            invalidate()
+        }
+
+        fun setAudioAmplitude(amp: Float) {
+            amplitude = amp.coerceIn(0f, 1f)
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = height / 2f
+            val maxR = minOf(cx, cy)
+            if (maxR <= 2f) return
+
+            val (primaryColor, secondaryColor) = when (visualState) {
+                JarvisVisualState.CONNECTED_LISTENING -> Color.parseColor("#2563EB") to Color.parseColor("#00D4FF")
+                JarvisVisualState.THINKING_ACTING -> Color.parseColor("#8B5CF6") to Color.parseColor("#F59E0B")
+                JarvisVisualState.SPEAKING -> Color.parseColor("#10B981") to Color.parseColor("#34D399")
+                JarvisVisualState.PAUSED_MUTED -> Color.parseColor("#475569") to Color.parseColor("#94A3B8")
+                JarvisVisualState.TAMPER_ALERT -> Color.parseColor("#DC2626") to Color.parseColor("#F87171")
+            }
+
+            // Outer glowing aura
+            val auraR = maxR * (0.86f + amplitude * 0.14f)
+            auraPaint.shader = RadialGradient(
+                cx, cy, auraR,
+                intArrayOf(
+                    Color.argb(130, Color.red(secondaryColor), Color.green(secondaryColor), Color.blue(secondaryColor)),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0.45f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, auraR, auraPaint)
+
+            // Dark obsidian inner core
+            val coreR = maxR * 0.64f
+            corePaint.shader = RadialGradient(
+                cx, cy - coreR * 0.25f, coreR * 1.15f,
+                intArrayOf(primaryColor, Color.parseColor("#060B18")),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, coreR, corePaint)
+
+            // Rotating SweepGradient energy ring
+            ringPaint.strokeWidth = maxR * 0.12f
+            val sweep = SweepGradient(
+                cx, cy,
+                intArrayOf(primaryColor, secondaryColor, Color.WHITE, primaryColor),
+                floatArrayOf(0f, 0.45f, 0.72f, 1f)
+            )
+            sweepMatrix.reset()
+            sweepMatrix.setRotate(rotationDeg, cx, cy)
+            sweep.setLocalMatrix(sweepMatrix)
+            ringPaint.shader = sweep
+            canvas.drawCircle(cx, cy, coreR + ringPaint.strokeWidth * 0.45f, ringPaint)
+
+            // Center emblem "GK"
+            textPaint.textSize = coreR * 0.65f
+            val textY = cy - (textPaint.descent() + textPaint.ascent()) / 2f
+            canvas.drawText("GK", cx, textY, textPaint)
         }
     }
 }

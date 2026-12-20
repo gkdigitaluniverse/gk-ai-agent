@@ -62,7 +62,7 @@ class MainAppComposeUiTest {
 
         // 4. Settings Tab checks
         composeRule.onNodeWithTag("nav_settings").performClick()
-        composeRule.onNodeWithTag("input_user_name").assertIsDisplayed()
+        composeRule.onNodeWithTag("input_user_name").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("input_api_key").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("btn_save_settings").performScrollTo().performClick()
         composeRule.onNodeWithTag("btn_clear_memory").performScrollTo().performClick()

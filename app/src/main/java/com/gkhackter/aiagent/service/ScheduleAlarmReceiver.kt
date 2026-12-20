@@ -12,7 +12,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Receives exact alarm triggers, immediately computes & registers the next recurring alarm
- * (for DAILY/WEEKLY/MONTHLY), and hands the task off to the Non-Preemptive FIFO queue.
+ * (for DAILY/WEEKLY/MONTHLY), and hands the task off to the Non-Preemptive FIFO queue
+ * with scheduleId and modeType preserved.
  */
 class ScheduleAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -45,12 +46,13 @@ class ScheduleAlarmReceiver : BroadcastReceiver() {
                     ScheduleAlarmManager.scheduleAlarm(context, updated)
                 }
 
-                // Enqueue into Non-Preemptive FIFO ForegroundService (never cuts off running task)
                 AgentForegroundService.enqueueTask(
                     context = context,
                     title = schedule.title,
                     prompt = schedule.promptText,
-                    maxMinutes = schedule.maxDurationMinutes
+                    maxMinutes = schedule.maxDurationMinutes,
+                    scheduleId = schedule.scheduleId,
+                    modeType = schedule.modeType
                 )
             } finally {
                 pendingResult.finish()
