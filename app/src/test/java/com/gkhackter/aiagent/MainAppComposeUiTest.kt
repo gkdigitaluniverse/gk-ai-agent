@@ -33,7 +33,7 @@ class MainAppComposeUiTest {
         composeRule.onNodeWithTag("btn_finish_onboarding").performScrollTo().performClick()
 
         // 1. Home Screen checks
-        composeRule.onNodeWithText("GK AI एजेंट").assertIsDisplayed()
+        composeRule.onNodeWithText("GK").assertIsDisplayed()
         composeRule.onNodeWithTag("card_live_status").assertIsDisplayed()
         composeRule.onNodeWithTag("btn_voice_mic").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("input_text_command").performScrollTo().performTextInput("Instagram खोलो")
