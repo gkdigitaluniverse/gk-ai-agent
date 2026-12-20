@@ -402,7 +402,7 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     fun captureCompressedScreenshot(
-        maxDimensionPx: Int = 384,
+        maxDimensionPx: Int = 768,
         onSecureWindowDetected: (() -> Unit)? = null,
         onResult: (ByteArray?) -> Unit
     ) {
@@ -658,6 +658,116 @@ class AgentAccessibilityService : AccessibilityService() {
         }
         walk(root, 0)
         return candidates.firstOrNull { it.isFocused } ?: candidates.firstOrNull()
+    }
+
+
+    // --- Step 5: Indexed UI Map for pinpoint tap_id / paste_into_id across ANY app or website ---
+    private data class IndexedUiNode(
+        val id: Int,
+        val label: String,
+        val kind: String,
+        val isEditable: Boolean,
+        val centerX: Int,
+        val centerY: Int
+    )
+
+    @Volatile
+    private var lastIndexedUiMap: List<IndexedUiNode> = emptyList()
+
+    fun buildIndexedUiMap(maxItems: Int = 45): Pair<String, String> {
+        return try {
+            val root = rootInActiveWindow ?: return "" to "सक्रिय स्क्रीन नहीं मिली।"
+            val pkg = root.packageName?.toString().orEmpty()
+            val items = mutableListOf<IndexedUiNode>()
+            val seenBounds = mutableSetOf<String>()
+
+            fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+                if (node == null || depth > 24 || items.size >= maxItems) return
+                if (node.isVisibleToUser && node.isEnabled) {
+                    val cls = node.className?.toString()?.lowercase().orEmpty()
+                    val isEditable = node.isEditable ||
+                        cls.contains("edittext") ||
+                        cls.contains("textarea") ||
+                        cls.contains("autocompletetextview")
+                    val isInteractive = isEditable || node.isClickable || node.isCheckable || node.isLongClickable
+
+                    val rawLabel = (
+                        node.text?.toString()?.trim().takeUnless { it.isNullOrBlank() }
+                            ?: node.contentDescription?.toString()?.trim().takeUnless { it.isNullOrBlank() }
+                            ?: (if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                                node.hintText?.toString()?.trim()
+                            } else null)
+                    ).orEmpty().replace("\n", " ").take(48)
+
+                    if (isInteractive && (rawLabel.isNotBlank() || isEditable)) {
+                        val rect = Rect()
+                        node.getBoundsInScreen(rect)
+                        if (rect.width() >= 18 && rect.height() >= 18 && rect.centerX() > 0 && rect.centerY() > 0) {
+                            val bKey = "${rect.centerX() / 20}_${rect.centerY() / 20}_$rawLabel"
+                            if (seenBounds.add(bKey)) {
+                                val kind = when {
+                                    isEditable -> "INPUT"
+                                    node.isCheckable -> "TOGGLE"
+                                    else -> "BUTTON"
+                                }
+                                items.add(
+                                    IndexedUiNode(
+                                        id = items.size + 1,
+                                        label = rawLabel.ifBlank { "(empty input)" },
+                                        kind = kind,
+                                        isEditable = isEditable,
+                                        centerX = rect.centerX(),
+                                        centerY = rect.centerY()
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                for (i in 0 until node.childCount) {
+                    walk(node.getChild(i), depth + 1)
+                }
+            }
+
+            walk(root, 0)
+            lastIndexedUiMap = items
+            if (items.isEmpty()) {
+                return pkg to "इस स्क्रीन पर कोई इंटरैक्टिव बटन या इनपुट बॉक्स नहीं मिला।"
+            }
+            val formatted = items.joinToString("\n") {
+                "[${it.id}] ${it.kind} \"${it.label}\" (${it.centerX},${it.centerY})"
+            }
+            pkg to formatted
+        } catch (t: Throwable) {
+            "" to "UI मैप त्रुटि: ${t.message}"
+        }
+    }
+
+    fun tapByUiId(id: Int): Pair<Boolean, String> {
+        var entry = lastIndexedUiMap.firstOrNull { it.id == id }
+        if (entry == null) {
+            buildIndexedUiMap()
+            entry = lastIndexedUiMap.firstOrNull { it.id == id }
+        }
+        val target = entry ?: return false to "UI ID [$id] नहीं मिला। पहले get_ui_map कॉल करें।"
+        val ok = tapAt(target.centerX.toFloat(), target.centerY.toFloat())
+        return if (ok) {
+            true to "ID [$id] (${target.label}) पर टैप किया गया।"
+        } else {
+            false to "ID [$id] (${target.label}) पर टैप विफल रहा।"
+        }
+    }
+
+    fun pasteIntoUiId(id: Int, text: String, appendIfNonEmpty: Boolean = false): Pair<Boolean, String> {
+        var entry = lastIndexedUiMap.firstOrNull { it.id == id }
+        if (entry == null) {
+            buildIndexedUiMap()
+            entry = lastIndexedUiMap.firstOrNull { it.id == id }
+        }
+        val target = entry ?: return false to "UI ID [$id] नहीं मिला। पहले get_ui_map कॉल करें।"
+        tapAt(target.centerX.toFloat(), target.centerY.toFloat())
+        Thread.sleep(220L)
+        return typeTextIntoFocusedNode(text, appendIfNonEmpty)
     }
 
     fun readVisibleScreenText(): Pair<String, String> {

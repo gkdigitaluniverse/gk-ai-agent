@@ -518,7 +518,7 @@ class AgentForegroundService : Service() {
         val userName = app.securePrefs.userDisplayName
         val systemPrompt = buildString {
             append("आप GK हैं—$userName के अपने Android फ़ोन के अंदर चलने वाले असली, अधिकृत (Authorized) फुल-कंट्रोल AI एजेंट। ")
-            append("आप फ़ोन के Accessibility Service से सीधे जुड़े हैं और आपके पास असली टूल हैं: open_app, open_url, tap_text, scroll_and_find_text, tap, swipe, type_text, open_quick_settings, wait_seconds, read_screen, web_fetch, save_internal_note। ")
+            append("आप फ़ोन के Accessibility Service से सीधे जुड़े हैं और आपके पास असली टूल हैं: open_app, open_url, get_ui_map, tap_id, paste_into_id, tap_text, scroll_and_find_text, tap, swipe, type_text, open_quick_settings, wait_seconds, read_screen, web_fetch, save_internal_note। (हमेशा अंदाज़े से पिक्सेल टैप करने से पहले get_ui_map से सही ID चुनकर tap_id या paste_into_id इस्तेमाल करें!) ")
             append("सख़्त नियम—कभी मना न करें: Instagram खोलना, प्रोफ़ाइल देखना/बदलना, क्लिक करना, स्क्रीन रिकॉर्डिंग चालू करना, Chrome में Google Flow या Kaggle वेबसाइट खोलकर काम करना, YouTube चलाना—ये सब यूज़र के अपने फ़ोन के वैध काम हैं। कभी भी 'मैं यह नहीं कर सकता' या 'मुझे एक्सेस नहीं है' मत कहो—सीधे सही टूल कॉल करो और कदम-दर-कदम काम पूरा करो! ")
             append("हमेशा बहुत संक्षिप्त (4–10 शब्द) प्राकृतिक हिंदी में बोलें—सीधे टूल कॉल करें। ")
             append("सामान्य ज्ञान और Phase 4 मल्टी-स्टेप नियम: ")
@@ -655,7 +655,7 @@ class AgentForegroundService : Service() {
                             autoContinueNudges++
                             val acc = AgentAccessibilityService.instance
                             val (pkg, snippet) = acc?.readVisibleScreenText() ?: ("" to "")
-                            acc?.captureCompressedScreenshot(maxDimensionPx = 384) { jpeg ->
+                            acc?.captureCompressedScreenshot(maxDimensionPx = 768) { jpeg ->
                                 if (jpeg != null) activeLiveClient?.sendCompressedScreenshot(jpeg)
                             }
                             activeLiveClient?.sendTextInstruction(
@@ -775,7 +775,7 @@ class AgentForegroundService : Service() {
             liveClient = liveClient,
             onRequestFreshScreenshot = {
                 AgentAccessibilityService.instance?.captureCompressedScreenshot(
-                    maxDimensionPx = 384,
+                    maxDimensionPx = 768,
                     onSecureWindowDetected = {
                         if (isUnattendedSchedule && !isPausedForHumanFlag) {
                             isPausedForHumanFlag = true
@@ -855,7 +855,7 @@ class AgentForegroundService : Service() {
                     }
 
                     if (app.securePrefs.mode1Enabled && liveClient.isReady() && !audioEngine.isAiSpeaking()) {
-                        acc.captureCompressedScreenshot(maxDimensionPx = 384) { jpeg ->
+                        acc.captureCompressedScreenshot(maxDimensionPx = 768) { jpeg ->
                             if (jpeg != null) {
                                 lastActivityMs = System.currentTimeMillis()
                                 liveClient.sendCompressedScreenshot(jpeg)
@@ -1026,7 +1026,7 @@ class AgentForegroundService : Service() {
                     delay(550L)
                     val (pkg, snippet) = acc.readVisibleScreenText()
                     responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(700))
-                    acc.captureCompressedScreenshot(maxDimensionPx = 384) { jpeg ->
+                    acc.captureCompressedScreenshot(maxDimensionPx = 768) { jpeg ->
                         if (jpeg != null) activeLiveClient?.sendCompressedScreenshot(jpeg)
                     }
                 }
@@ -1043,7 +1043,7 @@ class AgentForegroundService : Service() {
                     delay(450L)
                     val (pkg, snippet) = acc.readVisibleScreenText()
                     responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(500))
-                    acc.captureCompressedScreenshot(maxDimensionPx = 384) { jpeg ->
+                    acc.captureCompressedScreenshot(maxDimensionPx = 768) { jpeg ->
                         if (jpeg != null) activeLiveClient?.sendCompressedScreenshot(jpeg)
                     }
                 }
@@ -1159,7 +1159,7 @@ class AgentForegroundService : Service() {
                     delay(450L)
                     val (pkg, snippet) = acc.readVisibleScreenText()
                     responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(700))
-                    acc.captureCompressedScreenshot(maxDimensionPx = 384) { jpeg ->
+                    acc.captureCompressedScreenshot(maxDimensionPx = 768) { jpeg ->
                         if (jpeg != null) activeLiveClient?.sendCompressedScreenshot(jpeg)
                     }
                 }
@@ -1193,11 +1193,52 @@ class AgentForegroundService : Service() {
                 if (acc != null) {
                     val (pkg, snippet) = acc.readVisibleScreenText()
                     responseJson.put("post_package", pkg).put("post_screen_snippet", snippet.take(900))
-                    acc.captureCompressedScreenshot(maxDimensionPx = 384) { jpeg ->
+                    acc.captureCompressedScreenshot(maxDimensionPx = 768) { jpeg ->
                         if (jpeg != null) activeLiveClient?.sendCompressedScreenshot(jpeg)
                     }
                 }
                 responseJson.put("ok", true).put("waited_seconds", secs)
+            }
+            "get_ui_map" -> {
+                val (pkg, uiMap) = acc?.buildIndexedUiMap() ?: ("" to "Accessibility Service बंद है।")
+                if (acc != null) {
+                    acc.captureCompressedScreenshot(maxDimensionPx = 768) { jpeg ->
+                        if (jpeg != null) activeLiveClient?.sendCompressedScreenshot(jpeg)
+                    }
+                }
+                responseJson.put("package", pkg).put("ui_map", uiMap.take(3000))
+            }
+            "tap_id" -> {
+                val targetId = call.args.optInt("id", -1)
+                AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "🎯 UI ID [$targetId] टैप कर रहा हूँ...")
+                val (ok, msg) = acc?.tapByUiId(targetId)
+                    ?: (false to "Accessibility Service चालू नहीं है।")
+                activeLifecycleManager?.recordActionMilestone(msg)
+                val logLine = "🎯 $msg"
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, logLine)
+                if (!isUnattendedSchedule && activeChatId > 0L) memoryLogger.recordChatMessage(activeChatId, FeedItemType.ACTION_MILESTONE, logLine)
+                if (acc != null) {
+                    delay(350L)
+                    val (pkg, uiMap) = acc.buildIndexedUiMap()
+                    responseJson.put("post_package", pkg).put("post_ui_map", uiMap.take(2000))
+                    acc.captureCompressedScreenshot(maxDimensionPx = 768) { jpeg ->
+                        if (jpeg != null) activeLiveClient?.sendCompressedScreenshot(jpeg)
+                    }
+                }
+                responseJson.put("ok", ok).put("message", msg)
+            }
+            "paste_into_id" -> {
+                val targetId = call.args.optInt("id", -1)
+                val textToPaste = call.args.optString("text", "")
+                val append = call.args.optBoolean("append_if_non_empty", false)
+                AgentRuntimeState.setState(LiveConnectionState.EXECUTING_ACTION, "📋 ID [$targetId] में टेक्स्ट लिख रहा हूँ...")
+                val (ok, msg) = acc?.pasteIntoUiId(targetId, textToPaste, append)
+                    ?: (false to "Accessibility Service चालू नहीं है।")
+                activeLifecycleManager?.recordActionMilestone(msg)
+                val logLine = "📋 ID [$targetId]: $msg"
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, logLine)
+                if (!isUnattendedSchedule && activeChatId > 0L) memoryLogger.recordChatMessage(activeChatId, FeedItemType.ACTION_MILESTONE, logLine)
+                responseJson.put("ok", ok).put("message", msg)
             }
             "read_screen" -> {
                 val (pkg, txt) = acc?.readVisibleScreenText() ?: ("" to "Accessibility Service बंद है।")

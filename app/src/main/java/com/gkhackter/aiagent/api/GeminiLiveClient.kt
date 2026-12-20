@@ -480,6 +480,33 @@ class GeminiLiveClient(
             )
             .put(
                 decl(
+                    "get_ui_map",
+                    "Return a numbered map ([1], [2], [3]...) of all visible buttons, toggles, and input boxes on the current screen so you can call tap_id or paste_into_id accurately instead of guessing coordinates.",
+                    JSONObject(),
+                    emptyList()
+                )
+            )
+            .put(
+                decl(
+                    "tap_id",
+                    "Tap an exact button/link/toggle by its numeric ID from get_ui_map (far more reliable than raw pixel coordinates).",
+                    JSONObject().put("id", JSONObject().put("type", "INTEGER")),
+                    listOf("id")
+                )
+            )
+            .put(
+                decl(
+                    "paste_into_id",
+                    "Focus an input box by its numeric ID from get_ui_map and paste/type text reliably (works on Chrome React/WebView like Google Flow, ChatGPT, Kaggle, and native Android apps).",
+                    JSONObject()
+                        .put("id", JSONObject().put("type", "INTEGER"))
+                        .put("text", JSONObject().put("type", "STRING"))
+                        .put("append_if_non_empty", JSONObject().put("type", "BOOLEAN")),
+                    listOf("id", "text")
+                )
+            )
+            .put(
+                decl(
                     "read_screen",
                     "Read visible text from current Android screen AccessibilityNodeInfo tree",
                     JSONObject(),
