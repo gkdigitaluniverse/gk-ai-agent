@@ -3,7 +3,7 @@ package com.gkhackter.aiagent
 import com.gkhackter.aiagent.controller.WakeWordController
 import com.gkhackter.aiagent.security.GuardrailOutcome
 import com.gkhackter.aiagent.security.SecurityGuardrail
-import com.gkhackter.aiagent.service.AgentAccessibilityService
+import com.gkhackter.aiagent.agent.SmartUrlResolver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -83,18 +83,18 @@ class Phase2And3FeaturesTest {
     fun smartUrlResolverRoutesGoogleFlowKaggleAndSearchQueriesDirectly() {
         assertEquals(
             "https://labs.google/fx/tools/flow",
-            AgentAccessibilityService.resolveSmartUrl("Google Flow")
+            SmartUrlResolver.resolve("Google Flow")
         )
         assertEquals(
             "https://www.kaggle.com",
-            AgentAccessibilityService.resolveSmartUrl("Kaggle")
+            SmartUrlResolver.resolve("Kaggle")
         )
         assertEquals(
             "https://github.com/trending",
-            AgentAccessibilityService.resolveSmartUrl("GitHub Trending")
+            SmartUrlResolver.resolve("GitHub Trending")
         )
         assertTrue(
-            AgentAccessibilityService.resolveSmartUrl("Ram Hanuman milan video")
+            SmartUrlResolver.resolve("Ram Hanuman milan video")
                 .startsWith("https://www.google.com/search?q=")
         )
     }

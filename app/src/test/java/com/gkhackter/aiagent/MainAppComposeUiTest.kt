@@ -37,7 +37,7 @@ class MainAppComposeUiTest {
         composeRule.onNodeWithTag("chat_transcript_area").assertIsDisplayed()
         composeRule.onNodeWithTag("switch_mode1").performClick()
         composeRule.onNodeWithTag("switch_mode2").performClick()
-        composeRule.onNodeWithTag("switch_wake_word").performScrollTo().performClick()
+        composeRule.onNodeWithTag("switch_wake_word").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("btn_voice_mic").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("input_text_command").assertIsDisplayed().performTextInput("Instagram खोलो")
         composeRule.onNodeWithTag("btn_send_command").performClick()

@@ -269,34 +269,36 @@ fun HomeScreen(
             }
         }
 
-        // 2. Single-Line Compact Quick Switches Strip (AI • Watchdog • जय श्री राम)
+        // 2. Always-Visible 3-Column Quick Toggle Pills (AI • Watchdog • जय श्री राम)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 12.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             CompactEngineChip(
-                label = if (isEn) "AI Control" else "AI कंट्रोल",
+                label = if (isEn) "AI" else "AI कंट्रोल",
                 checked = mode1,
                 accentColor = JarvisBlue,
                 tag = "switch_mode1",
+                modifier = Modifier.weight(1f),
                 onCheckedChange = { viewModel.setMode1(it) }
             )
             CompactEngineChip(
-                label = if (isEn) "Watchdog (0 API)" else "वॉचडॉग (0 API)",
+                label = if (isEn) "Watchdog" else "वॉचडॉग",
                 checked = mode2,
                 accentColor = BrandGreen,
                 tag = "switch_mode2",
+                modifier = Modifier.weight(1f),
                 onCheckedChange = { viewModel.setMode2(it) }
             )
             CompactEngineChip(
-                label = if (isEn) "🙏 Jai Shri Ram" else "🙏 जय श्री राम",
+                label = if (isEn) "Jai Shri Ram" else "जय श्री राम",
                 checked = wakeWordEnabled,
                 accentColor = JarvisCyan,
                 tag = "switch_wake_word",
+                modifier = Modifier.weight(1f),
                 onCheckedChange = { viewModel.setWakeWordEnabled(it) }
             )
         }
@@ -625,34 +627,39 @@ private fun CompactEngineChip(
     checked: Boolean,
     accentColor: Color,
     tag: String,
+    modifier: Modifier = Modifier,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (checked) accentColor.copy(alpha = 0.18f) else ObsidianCard,
-        border = BorderStroke(1.dp, if (checked) accentColor.copy(alpha = 0.65f) else ObsidianBorder)
+        shape = RoundedCornerShape(12.dp),
+        color = if (checked) accentColor.copy(alpha = 0.22f) else ObsidianCard,
+        border = BorderStroke(1.dp, if (checked) accentColor.copy(alpha = 0.75f) else ObsidianBorder),
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onCheckedChange(!checked) }
+            .testTag(tag)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 2.dp, bottom = 2.dp)
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 7.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (checked) accentColor else TextMuted)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
             Text(
                 text = label,
-                color = if (checked) TextPrimary else TextSecondary,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                modifier = Modifier
-                    .scale(0.74f)
-                    .testTag(tag),
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = accentColor
-                )
+                color = if (checked) TextPrimary else TextMuted,
+                fontSize = 11.sp,
+                fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

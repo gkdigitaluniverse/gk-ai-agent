@@ -233,7 +233,7 @@ class AgentAccessibilityService : AccessibilityService() {
     fun openUrlDirectly(rawUrl: String): Pair<Boolean, String> {
         return try {
             markAgentActionWindow(2_500L)
-            val normalized = resolveSmartUrl(rawUrl)
+            val normalized = com.gkhackter.aiagent.agent.SmartUrlResolver.resolve(rawUrl)
             if (normalized.isBlank()) return false to "खाली URL है।"
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
