@@ -120,7 +120,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _apiKeyPool = MutableStateFlow(prefs.getApiKeyPool())
     val apiKeyPool: StateFlow<List<ApiKeyEntry>> = _apiKeyPool.asStateFlow()
 
-    private val _apiKeyStatuses = MutableStateFlow(keyPool.getStatusSnapshots())
+    private val _apiKeyStatuses = MutableStateFlow(keyPool.getStatusSnapshot())
     val apiKeyStatuses: StateFlow<List<ApiKeyStatusSnapshot>> = _apiKeyStatuses.asStateFlow()
 
     private val _apiTestStatus = MutableStateFlow("")
@@ -265,7 +265,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshKeyStatuses() {
         _apiKeyPool.value = prefs.getApiKeyPool()
-        _apiKeyStatuses.value = keyPool.getStatusSnapshots()
+        _apiKeyStatuses.value = keyPool.getStatusSnapshot()
     }
 
     fun addApiKeyToPool(label: String, apiKey: String) {
