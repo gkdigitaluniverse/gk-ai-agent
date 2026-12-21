@@ -236,9 +236,9 @@ class SecurePreferences(context: Context) {
         get() = mode2OfflineWatchdogEnabled
         set(value) { mode2OfflineWatchdogEnabled = value }
 
-    var antiTheftSensitivity: Float
-        get() = antiTheftMotionThreshold
-        set(value) { antiTheftMotionThreshold = value }
+    var antiTheftSensitivity: String
+        get() = prefs.getString("anti_theft_sensitivity_mode", "MEDIUM") ?: "MEDIUM"
+        set(value) = prefs.edit().putString("anti_theft_sensitivity_mode", value.ifBlank { "MEDIUM" }).apply()
 
     var blackOverlayEnabled: Boolean
         get() = prefs.getBoolean(KEY_BLACK_OVERLAY, true)
