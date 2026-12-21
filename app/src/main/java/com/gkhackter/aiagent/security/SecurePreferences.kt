@@ -18,11 +18,11 @@ data class ApiKeyEntry(
 )
 
 /**
- * GK v5.0 Encrypted Preferences:
+ * GK v5.0.1 Encrypted Preferences:
  * - Multi-account API key pool (3+ accounts)
  * - 3-Gear Model Router chains (Gear 1 Fast Clicker, Gear 2 Deep Coder, Gear 3 Live Voice)
  * - Automatic purge of any legacy 2.5 models
- * - Voice, Silent mode, Anti-Theft, Wake-Word ("जय श्री राम"), Mode 2 Watchdog, MediaProjection 1 FPS toggle
+ * - Voice, Silent mode, Anti-Theft, Wake-Word ("जय श्री राम"), Mode 2 Watchdog + Auto Next Step Relay
  */
 class SecurePreferences(context: Context) {
 
@@ -236,6 +236,37 @@ class SecurePreferences(context: Context) {
         get() = mode2OfflineWatchdogEnabled
         set(value) { mode2OfflineWatchdogEnabled = value }
 
+    // v5.0.1: Built-in Auto Next Step Relay inside Mode 2 (active ONLY when floating bubble is running)
+    var mode2NextStepRelayEnabled: Boolean
+        get() = prefs.getBoolean(KEY_MODE2_NEXT_STEP_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_MODE2_NEXT_STEP_ENABLED, value).apply()
+
+    var nextStepTriggerKeyword: String
+        get() = prefs.getString(KEY_NEXT_STEP_TRIGGER, DEFAULT_NEXT_STEP_KEYWORD)?.trim().orEmpty()
+            .ifEmpty { DEFAULT_NEXT_STEP_KEYWORD }
+        set(value) = prefs.edit().putString(
+            KEY_NEXT_STEP_TRIGGER,
+            value.trim().ifEmpty { DEFAULT_NEXT_STEP_KEYWORD }
+        ).apply()
+
+    var nextStepReplyText: String
+        get() = prefs.getString(KEY_NEXT_STEP_REPLY, DEFAULT_NEXT_STEP_KEYWORD)?.trim().orEmpty()
+            .ifEmpty { DEFAULT_NEXT_STEP_KEYWORD }
+        set(value) = prefs.edit().putString(
+            KEY_NEXT_STEP_REPLY,
+            value.trim().ifEmpty { DEFAULT_NEXT_STEP_KEYWORD }
+        ).apply()
+
+    var autoNextStepCount: Int
+        get() = prefs.getInt(KEY_AUTO_NEXT_STEP_COUNT, 0)
+        set(value) = prefs.edit().putInt(KEY_AUTO_NEXT_STEP_COUNT, value).apply()
+
+    fun incrementAutoNextStepCount(): Int {
+        val next = autoNextStepCount + 1
+        autoNextStepCount = next
+        return next
+    }
+
     var antiTheftSensitivity: String
         get() = prefs.getString("anti_theft_sensitivity_mode", "MEDIUM") ?: "MEDIUM"
         set(value) = prefs.edit().putString("anti_theft_sensitivity_mode", value.ifBlank { "MEDIUM" }).apply()
@@ -311,6 +342,10 @@ class SecurePreferences(context: Context) {
         private const val KEY_GEAR3_LIVE_MODELS = "v5_gear3_live_voice_csv"
         private const val KEY_MODE1_ENABLED = "mode1_enabled"
         private const val KEY_MODE2_ENABLED = "mode2_enabled"
+        private const val KEY_MODE2_NEXT_STEP_ENABLED = "mode2_next_step_relay_enabled"
+        private const val KEY_NEXT_STEP_TRIGGER = "mode2_next_step_trigger"
+        private const val KEY_NEXT_STEP_REPLY = "mode2_next_step_reply"
+        private const val KEY_AUTO_NEXT_STEP_COUNT = "auto_next_step_count"
         private const val KEY_BLACK_OVERLAY = "black_overlay_enabled"
         private const val KEY_SETUP_COMPLETED = "setup_completed"
         private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
@@ -318,6 +353,7 @@ class SecurePreferences(context: Context) {
 
         const val DEFAULT_USER_NAME = "जीके"
         const val DEFAULT_VOICE_NAME = "Charon"
+        const val DEFAULT_NEXT_STEP_KEYWORD = "NEXT_STEP"
         val ALLOWED_VOICES = listOf("Charon", "Fenrir", "Puck", "Aoede", "Kore")
 
         const val DEFAULT_GEAR1_MODELS = "gemma-4-26b-a4b-it,gemma-4-31b-it"

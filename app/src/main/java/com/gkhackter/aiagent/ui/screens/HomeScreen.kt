@@ -82,6 +82,7 @@ fun HomeScreen(
     val activeModel by viewModel.activeModel.collectAsState()
     val micMuted by viewModel.micMuted.collectAsState()
     val liveScreenActive by viewModel.liveScreen1FpsActive.collectAsState()
+    val bubbleActive by viewModel.isFloatingBubbleActive.collectAsState()
     val amplitude by viewModel.audioAmplitude.collectAsState()
     val feed by viewModel.feed.collectAsState()
     val checkpointSummary by viewModel.activeCheckpointSummary.collectAsState()
@@ -224,22 +225,36 @@ fun HomeScreen(
                 }
 
                 OutlinedButton(
+                    onClick = { viewModel.toggleWatchdogBubble() },
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, if (bubbleActive) JarvisGold else GlassBorder),
+                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = if (bubbleActive) "⚡ घेरा ON" else "⚡ वॉचडॉग",
+                        color = if (bubbleActive) JarvisGold else TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                OutlinedButton(
                     onClick = onToggleLiveScreen1Fps,
                     shape = RoundedCornerShape(50),
                     border = BorderStroke(1.dp, if (liveScreenActive) JarvisEmerald else GlassBorder),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 8.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Cast,
                         contentDescription = "1 FPS Screen",
                         tint = if (liveScreenActive) JarvisEmerald else TextSecondary,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
-                    Spacer(modifier = Modifier.width(5.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = if (liveScreenActive) "1 FPS ON" else "1 FPS",
+                        text = if (liveScreenActive) "1 FPS" else "1 FPS",
                         color = if (liveScreenActive) JarvisEmerald else TextSecondary,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }

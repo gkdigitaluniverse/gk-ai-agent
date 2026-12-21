@@ -86,6 +86,10 @@ object AgentRuntimeState {
     private val _isSessionActive = MutableStateFlow(false)
     val isSessionActive: StateFlow<Boolean> = _isSessionActive.asStateFlow()
 
+    // Strict Active-Bubble Gate ("गोल घेरा"): Mode 2 Watchdog & Auto Next Step run ONLY when true
+    private val _isFloatingBubbleActive = MutableStateFlow(false)
+    val isFloatingBubbleActive: StateFlow<Boolean> = _isFloatingBubbleActive.asStateFlow()
+
     private val _liveCaption = MutableStateFlow("")
     val liveCaption: StateFlow<String> = _liveCaption.asStateFlow()
 
@@ -115,8 +119,15 @@ object AgentRuntimeState {
     private val _mode2Sync = MutableStateFlow(true)
     val mode2Sync: StateFlow<Boolean> = _mode2Sync.asStateFlow()
 
+    private val _mode2NextStepSync = MutableStateFlow(true)
+    val mode2NextStepSync: StateFlow<Boolean> = _mode2NextStepSync.asStateFlow()
+
     private val _languageSync = MutableStateFlow("hi")
     val languageSync: StateFlow<String> = _languageSync.asStateFlow()
+
+    fun setFloatingBubbleActive(active: Boolean) {
+        _isFloatingBubbleActive.value = active
+    }
 
     fun setActiveChat(chatId: Long, title: String) {
         _activeChatId.value = chatId
@@ -129,6 +140,10 @@ object AgentRuntimeState {
 
     fun syncMode2(enabled: Boolean) {
         _mode2Sync.value = enabled
+    }
+
+    fun syncMode2NextStep(enabled: Boolean) {
+        _mode2NextStepSync.value = enabled
     }
 
     fun syncLanguage(lang: String) {
@@ -261,6 +276,7 @@ object AgentRuntimeState {
         _liveCaption.value = ""
         _currentStepLabel.value = ""
         _missionSteps.value = emptyList()
+        _activeCheckpointSummary.value = ""
     }
 
     private val _activeGearLabel = MutableStateFlow("Gear 1 • Fast Clicker")

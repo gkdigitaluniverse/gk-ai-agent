@@ -22,6 +22,7 @@ import com.gkhackter.aiagent.controller.HumanAlertSpeaker
 import com.gkhackter.aiagent.controller.KillSwitchColorState
 import com.gkhackter.aiagent.controller.Mode2ActionType
 import com.gkhackter.aiagent.controller.Mode2AutoPermissionEngine
+import com.gkhackter.aiagent.controller.NextStepActionType
 import com.gkhackter.aiagent.controller.OverlayController
 import com.gkhackter.aiagent.controller.UiNodeSnapshot
 import com.gkhackter.aiagent.security.SecurePreferences
@@ -77,6 +78,11 @@ class AgentAccessibilityService : AccessibilityService() {
         } catch (_: Throwable) {
             fallbackPrefs ?: SecurePreferences(applicationContext).also { fallbackPrefs = it }
         }
+    }
+
+    /** Strict Active-Bubble Gate: Watchdog & Auto Next Step NEVER run when floating bubble is OFF. */
+    fun isFloatingBubbleRunning(): Boolean {
+        return AgentRuntimeState.isFloatingBubbleActive.value || (overlayController?.isBubbleVisible() == true)
     }
 
     override fun onServiceConnected() {
@@ -160,11 +166,14 @@ class AgentAccessibilityService : AccessibilityService() {
                 return
             }
 
-            if (prefs.mode2Enabled && pkg in Mode2AutoPermissionEngine.ALLOWED_GEMINI_PACKAGES) {
+            if (isFloatingBubbleRunning() && prefs.mode2Enabled && pkg in Mode2AutoPermissionEngine.ALLOWED_GEMINI_PACKAGES) {
                 val now = System.currentTimeMillis()
-                if (now - lastMode2ScanMs >= 350L) {
+                if (now - lastMode2ScanMs >= 450L) {
                     lastMode2ScanMs = now
-                    processMode2OfflineAutoPermission(pkg, prefs)
+                    val handledPermission = processMode2OfflineAutoPermission(pkg, prefs)
+                    if (!handledPermission && prefs.mode2NextStepRelayEnabled) {
+                        processMode2NextStepRelay(pkg, prefs)
+                    }
                 }
             }
         } catch (_: Throwable) {
@@ -236,13 +245,7 @@ class AgentAccessibilityService : AccessibilityService() {
     fun openUrlDirectly(rawUrl: String): Pair<Boolean, String> {
         return try {
             markAgentActionWindow(2_500L)
-            val trimmedUrl = rawUrl.trim()
-            val normalized = when {
-                trimmedUrl.isEmpty() -> ""
-                trimmedUrl.startsWith("http://", true) || trimmedUrl.startsWith("https://", true) -> trimmedUrl
-                trimmedUrl.contains(".") && !trimmedUrl.contains(" ") -> "https://$trimmedUrl"
-                else -> "https://www.google.com/search?q=" + android.net.Uri.encode(trimmedUrl)
-            }
+            val normalized = resolveSmartUrl(rawUrl)
             if (normalized.isBlank()) return false to "खाली URL है।"
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -750,6 +753,7 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     fun tapByUiId(id: Int): Pair<Boolean, String> {
+        if (id <= 0) return false to "अमान्य UI ID [$id] — पहले get_ui_map कॉल करें।"
         var entry = lastIndexedUiMap.firstOrNull { it.id == id }
         if (entry == null) {
             buildIndexedUiMap()
@@ -799,17 +803,22 @@ class AgentAccessibilityService : AccessibilityService() {
         mode2WatchdogJob?.cancel()
         mode2WatchdogJob = serviceScope.launch(Dispatchers.Main) {
             while (true) {
-                delay(650L)
+                delay(750L)
                 try {
+                    // HARD GATE: Do NOTHING unless user has activated the floating bubble ("गोल घेरा")
+                    if (!isFloatingBubbleRunning()) continue
                     val prefs = safePrefs()
                     if (!prefs.mode2Enabled) continue
                     val root = rootInActiveWindow ?: continue
                     val pkg = root.packageName?.toString() ?: continue
                     if (pkg in Mode2AutoPermissionEngine.ALLOWED_GEMINI_PACKAGES) {
                         val now = System.currentTimeMillis()
-                        if (now - lastMode2ScanMs >= 300L) {
+                        if (now - lastMode2ScanMs >= 450L) {
                             lastMode2ScanMs = now
-                            processMode2OfflineAutoPermission(pkg, prefs)
+                            val handledPermission = processMode2OfflineAutoPermission(pkg, prefs)
+                            if (!handledPermission && prefs.mode2NextStepRelayEnabled) {
+                                processMode2NextStepRelay(pkg, prefs)
+                            }
                         }
                     }
                 } catch (_: Throwable) {
@@ -818,19 +827,18 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun processMode2OfflineAutoPermission(packageName: String, prefs: SecurePreferences) {
-        val root = rootInActiveWindow ?: return
+    /**
+     * Returns true if a Mode 2 permission action (click or scroll) was taken on an authentic Gemini safety card.
+     */
+    private fun processMode2OfflineAutoPermission(packageName: String, prefs: SecurePreferences): Boolean {
+        if (!isFloatingBubbleRunning()) return false
+        val root = rootInActiveWindow ?: return false
         val fullText = StringBuilder()
         collectText(root, fullText, 0)
         val warningText = fullText.toString()
         val lowerAll = warningText.lowercase()
-        val likelyPermissionScreen = lowerAll.contains("potentially unsafe") ||
-            lowerAll.contains("permission dein") ||
-            lowerAll.contains("zulassen") ||
-            lowerAll.contains("risks ko review") ||
-            lowerAll.contains("risiken ansehen") ||
-            lowerAll.contains("command chalao")
-        if (!likelyPermissionScreen) return
+        val hasAuthenticWarningCard = Mode2AutoPermissionEngine.STRICT_WARNING_MARKERS.any { lowerAll.contains(it) }
+        if (!hasAuthenticWarningCard) return false
 
         val screenHeight = resources.displayMetrics.heightPixels
         val cardButtons = mutableListOf<UiNodeSnapshot>()
@@ -902,13 +910,14 @@ class AgentAccessibilityService : AccessibilityService() {
             warningCardText = warningText,
             cardButtons = cardButtons,
             scrollToBottomArrow = scrollArrow,
-            screenHeightPx = screenHeight
+            screenHeightPx = screenHeight,
+            isFloatingBubbleActive = isFloatingBubbleRunning()
         )
 
         when (decision.action) {
             Mode2ActionType.CLICK_SCROLL_TO_BOTTOM -> {
                 markAgentActionWindow(1_800L)
-                val target = decision.targetNodeId?.let { nodeById[it] } ?: return
+                val target = decision.targetNodeId?.let { nodeById[it] } ?: return false
                 val clicked = target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 if (!clicked) {
                     val r = Rect()
@@ -918,10 +927,11 @@ class AgentAccessibilityService : AccessibilityService() {
                 serviceScope.launch {
                     delay(700L)
                     try {
-                        processMode2OfflineAutoPermission(packageName, prefs)
+                        if (isFloatingBubbleRunning()) processMode2OfflineAutoPermission(packageName, prefs)
                     } catch (_: Throwable) {
                     }
                 }
+                return true
             }
             Mode2ActionType.AUTO_SCROLL_CARD_DOWN -> {
                 val dm = resources.displayMetrics
@@ -934,14 +944,15 @@ class AgentAccessibilityService : AccessibilityService() {
                 serviceScope.launch {
                     delay(650L)
                     try {
-                        processMode2OfflineAutoPermission(packageName, prefs)
+                        if (isFloatingBubbleRunning()) processMode2OfflineAutoPermission(packageName, prefs)
                     } catch (_: Throwable) {
                     }
                 }
+                return true
             }
             Mode2ActionType.CLICK_TOP_PERMISSION_BUTTON -> {
                 markAgentActionWindow(1_800L)
-                val target = decision.targetNodeId?.let { nodeById[it] } ?: return
+                val target = decision.targetNodeId?.let { nodeById[it] } ?: return false
                 var ok = target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 if (!ok) {
                     val r = Rect()
@@ -954,16 +965,198 @@ class AgentAccessibilityService : AccessibilityService() {
                 if (ok) {
                     val count = prefs.incrementAutoPermissionClicks()
                     val btnName = decision.matchedLabel.ifBlank { "Allow" }
+                    updateFloatingPill("⚡ अनुमति दी ('$btnName' #$count)", KillSwitchColorState.GREEN_ACTIVE)
                     AgentRuntimeState.addFeedItem(
                         FeedItemType.ACTION_MILESTONE,
                         "⚡ वॉचडॉग (0 API): '$btnName' दबाया (कुल: $count)"
                     )
                 }
+                return ok
             }
             Mode2ActionType.PAUSED_BY_GUARDRAIL -> {
                 setKillSwitchPaused(decision.reason)
+                return true
             }
-            else -> Unit
+            else -> return false
+        }
+    }
+
+    /**
+     * Built-in 0-API Auto Next Step Relay inside Mode 2:
+     * Runs ONLY when the floating bubble ("गोल घेरा") is active and Gemini is in foreground.
+     */
+    private fun processMode2NextStepRelay(packageName: String, prefs: SecurePreferences) {
+        if (!isFloatingBubbleRunning() || !prefs.mode2NextStepRelayEnabled) return
+        val root = rootInActiveWindow ?: return
+
+        val responseLines = mutableListOf<String>()
+        var inputNode: AccessibilityNodeInfo? = null
+        var inputSnap: UiNodeSnapshot? = null
+        var sendNode: AccessibilityNodeInfo? = null
+        var sendSnap: UiNodeSnapshot? = null
+        var isGenerating = false
+        var counter = 0
+
+        fun traverse(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 28 || counter > 500) return
+            val id = "ns_${counter++}"
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val cls = node.className?.toString().orEmpty()
+            val text = node.text?.toString().orEmpty()
+            val desc = node.contentDescription?.toString().orEmpty()
+            val lowerLabel = (text.ifBlank { desc }).trim().lowercase()
+
+            val isEditable = node.isEditable ||
+                cls.contains("EditText", true) ||
+                cls.contains("AutoCompleteTextView", true)
+
+            if (node.isVisibleToUser) {
+                if (isEditable && node.isEnabled) {
+                    if (inputNode == null || rect.bottom > (inputSnap?.bottom ?: 0)) {
+                        inputNode = node
+                        inputSnap = UiNodeSnapshot(
+                            id = id,
+                            text = text,
+                            contentDescription = desc,
+                            className = cls,
+                            isClickable = node.isClickable,
+                            isVisibleToUser = true,
+                            top = rect.top,
+                            left = rect.left,
+                            right = rect.right,
+                            bottom = rect.bottom,
+                            isEnabled = node.isEnabled
+                        )
+                    }
+                } else {
+                    if (text.isNotBlank()) {
+                        text.lines().forEach { line ->
+                            val clean = line.trim()
+                            if (clean.isNotEmpty()) responseLines.add(clean)
+                        }
+                    }
+                }
+
+                if (Mode2AutoPermissionEngine.GENERATING_STOP_KEYWORDS.any { lowerLabel.contains(it) }) {
+                    isGenerating = true
+                }
+
+                if ((node.isClickable || node.parent?.isClickable == true) &&
+                    Mode2AutoPermissionEngine.SEND_BUTTON_KEYWORDS.any { lowerLabel == it || lowerLabel.contains(it) }
+                ) {
+                    val clickable = if (node.isClickable) node else node.parent
+                    if (clickable != null) {
+                        sendNode = clickable
+                        sendSnap = UiNodeSnapshot(
+                            id = id,
+                            text = text,
+                            contentDescription = desc,
+                            className = cls,
+                            isClickable = true,
+                            isVisibleToUser = true,
+                            top = rect.top,
+                            left = rect.left,
+                            right = rect.right,
+                            bottom = rect.bottom,
+                            isEnabled = clickable.isEnabled
+                        )
+                    }
+                }
+            }
+
+            for (i in 0 until node.childCount) {
+                traverse(node.getChild(i), depth + 1)
+            }
+        }
+        traverse(root, 0)
+
+        val decision = mode2Engine.evaluateNextStepRelay(
+            packageName = packageName,
+            isFloatingBubbleActive = isFloatingBubbleRunning(),
+            nextStepEnabled = prefs.mode2NextStepRelayEnabled,
+            triggerKeyword = prefs.nextStepTriggerKeyword,
+            replyText = prefs.nextStepReplyText,
+            responseTextLines = responseLines,
+            isGeminiGenerating = isGenerating,
+            inputNode = inputSnap,
+            sendButtonNode = sendSnap
+        )
+
+        if (decision.action != NextStepActionType.SEND_NEXT_STEP_PROMPT) return
+        val targetEdit = inputNode ?: return
+        val reply = decision.replyText
+
+        serviceScope.launch(Dispatchers.Main) {
+            try {
+                if (!isFloatingBubbleRunning()) return@launch
+                markAgentActionWindow(3_000L)
+                targetEdit.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                targetEdit.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                delay(140L)
+
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("gk_next_step", reply))
+
+                val setArgs = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, reply)
+                }
+                val pasted = targetEdit.performAction(AccessibilityNodeInfo.ACTION_PASTE) ||
+                    targetEdit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setArgs)
+                if (!pasted) {
+                    typeTextIntoFocusedNode(reply, appendIfNonEmpty = false)
+                }
+                delay(280L)
+
+                // Re-scan active window for Send button (often appears only after text is typed)
+                val freshRoot = rootInActiveWindow
+                var freshSend: AccessibilityNodeInfo? = null
+                fun findSend(n: AccessibilityNodeInfo?, depth: Int) {
+                    if (n == null || depth > 26 || freshSend != null) return
+                    val lbl = (n.text?.toString()?.ifBlank { n.contentDescription?.toString().orEmpty() }
+                        ?: n.contentDescription?.toString().orEmpty()).trim().lowercase()
+                    if (n.isVisibleToUser && lbl.isNotEmpty() &&
+                        Mode2AutoPermissionEngine.SEND_BUTTON_KEYWORDS.any { lbl == it || lbl.contains(it) }
+                    ) {
+                        var cur: AccessibilityNodeInfo? = n
+                        var hops = 0
+                        while (cur != null && !cur.isClickable && hops < 3) {
+                            cur = cur.parent
+                            hops++
+                        }
+                        if (cur != null && cur.isClickable && cur.isEnabled) {
+                            freshSend = cur
+                            return
+                        }
+                    }
+                    for (i in 0 until n.childCount) {
+                        findSend(n.getChild(i), depth + 1)
+                    }
+                }
+                findSend(freshRoot, 0)
+                val finalSend = freshSend ?: sendNode
+                var sent = false
+                if (finalSend != null) {
+                    sent = finalSend.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    if (!sent) {
+                        val r = Rect()
+                        finalSend.getBoundsInScreen(r)
+                        if (r.width() > 0 && r.height() > 0) {
+                            performHumanTap(r.exactCenterX(), r.exactCenterY())
+                            sent = true
+                        }
+                    }
+                }
+                if (sent) {
+                    val count = prefs.incrementAutoNextStepCount()
+                    updateFloatingPill("⚡ Next Step भेजा (#$count)", KillSwitchColorState.GREEN_ACTIVE)
+                    AgentRuntimeState.addFeedItem(
+                        FeedItemType.ACTION_MILESTONE,
+                        "⚡ Auto Next Step (0 API): '$reply' भेजा गया (कुल: $count)"
+                    )
+                }
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -1206,6 +1399,14 @@ class AgentAccessibilityService : AccessibilityService() {
                     else -> performCurvedSwipe(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.25f)
                 }
                 true
+            }
+            "wait_for_text" -> {
+                if (step.targetText.isBlank()) false
+                else readVisibleScreenText().second.contains(step.targetText, ignoreCase = true)
+            }
+            "paste_text", "send_text" -> {
+                if (step.targetText.isNotBlank()) tapElementByText(step.targetText)
+                typeTextIntoFocusedNode(step.textInput.ifBlank { step.targetText }).first
             }
             "press_back" -> pressBackGlobal()
             else -> false

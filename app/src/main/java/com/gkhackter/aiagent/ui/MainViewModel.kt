@@ -77,6 +77,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val activeGearLabel: StateFlow<String> = AgentRuntimeState.activeGearLabel
     val activeKeyLabel: StateFlow<String> = AgentRuntimeState.activeKeyLabel
     val liveScreen1FpsActive: StateFlow<Boolean> = AgentRuntimeState.liveScreen1FpsActive
+    val isFloatingBubbleActive: StateFlow<Boolean> = AgentRuntimeState.isFloatingBubbleActive
     val activeCheckpointSummary: StateFlow<String> = AgentRuntimeState.activeCheckpointSummary
     val micMuted: StateFlow<Boolean> = AgentRuntimeState.isMicMuted
     val silentLibraryMode: StateFlow<Boolean> = AgentRuntimeState.isSilentLibraryMode
@@ -131,6 +132,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _mode2Enabled = MutableStateFlow(prefs.mode2OfflineWatchdogEnabled)
     val mode2Enabled: StateFlow<Boolean> = _mode2Enabled.asStateFlow()
+
+    private val _mode2NextStepEnabled = MutableStateFlow(prefs.mode2NextStepRelayEnabled)
+    val mode2NextStepEnabled: StateFlow<Boolean> = _mode2NextStepEnabled.asStateFlow()
 
     private val _blackOverlayEnabled = MutableStateFlow(prefs.blackOverlayEnabled)
     val blackOverlayEnabled: StateFlow<Boolean> = _blackOverlayEnabled.asStateFlow()
@@ -345,6 +349,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setMode2Enabled(enabled: Boolean) {
         prefs.mode2OfflineWatchdogEnabled = enabled
         _mode2Enabled.value = enabled
+        AgentRuntimeState.syncMode2(enabled)
+    }
+
+    fun setMode2NextStepEnabled(enabled: Boolean) {
+        prefs.mode2NextStepRelayEnabled = enabled
+        _mode2NextStepEnabled.value = enabled
+        AgentRuntimeState.syncMode2NextStep(enabled)
+    }
+
+    fun toggleWatchdogBubble() {
+        if (isFloatingBubbleActive.value) {
+            AgentForegroundService.stopAll(app)
+        } else {
+            prefs.mode2OfflineWatchdogEnabled = true
+            _mode2Enabled.value = true
+            AgentRuntimeState.syncMode2(true)
+            AgentForegroundService.startWatchdogBubble(app)
+        }
     }
 
     fun setBlackOverlayEnabled(enabled: Boolean) {

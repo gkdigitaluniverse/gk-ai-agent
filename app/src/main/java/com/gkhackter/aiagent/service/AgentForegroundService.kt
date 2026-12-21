@@ -216,6 +216,11 @@ class AgentForegroundService : Service() {
             activeCompletionSignal?.complete(TaskQueueStatus.FAILED to "यूज़र द्वारा स्टॉप किया गया।")
             orchestrator?.emergencyStopAll(lockScreen = false)
             stopActiveLiveTransport()
+            activeQueueId = 0L
+            activeChatId = 0L
+            activeLifecycleManager?.clearGoalState()
+            AgentRuntimeState.setFloatingBubbleActive(false)
+            AgentRuntimeState.setActiveCheckpointSummary("")
             AgentAccessibilityService.instance?.hideAllOverlays()
             releaseCpuWakeLock()
             AgentRuntimeState.setState(LiveConnectionState.DISCONNECTED, "GK बंद किया गया")
@@ -283,6 +288,18 @@ class AgentForegroundService : Service() {
                 if (prefs.wakeWordEnabled && !AgentRuntimeState.isSessionActive.value) {
                     wakeWordController?.start()
                 }
+            }
+            ACTION_START_WATCHDOG_BUBBLE -> {
+                AgentRuntimeState.setFloatingBubbleActive(true)
+                AgentAccessibilityService.instance?.showFloatingPill(
+                    "⚡ वॉचडॉग + Next Step सक्रिय (0 API)",
+                    KillSwitchColorState.GREEN_ACTIVE
+                )
+                updateNotification("⚡ GK वॉचडॉग + Next Step (0 API) सक्रिय", 0)
+                AgentRuntimeState.addFeedItem(
+                    FeedItemType.ACTION_MILESTONE,
+                    "⚡ गोल घेरा सक्रिय — अब Gemini में 'अनुमति दें' और 'NEXT_STEP' 0-API ऑटोमेशन चालू है।"
+                )
             }
             ACTION_START_MANUAL_LIVE -> {
                 val initialText = intent.getStringExtra(EXTRA_TASK_PROMPT).orEmpty()
@@ -1669,6 +1686,7 @@ class AgentForegroundService : Service() {
         private const val TAMPER_NOTIFICATION_ID = 1003
         private const val HITL_UNATTENDED_GRACE_MS = 3 * 60 * 1000L
 
+        const val ACTION_START_WATCHDOG_BUBBLE = "com.gkhackter.aiagent.ACTION_START_WATCHDOG_BUBBLE"
         const val ACTION_START_MANUAL_LIVE = "com.gkhackter.aiagent.ACTION_START_MANUAL_LIVE"
         const val ACTION_SEND_TEXT_COMMAND = "com.gkhackter.aiagent.ACTION_SEND_TEXT_COMMAND"
         const val ACTION_TOGGLE_MUTE = "com.gkhackter.aiagent.ACTION_TOGGLE_MUTE"
@@ -1703,6 +1721,13 @@ class AgentForegroundService : Service() {
                 context.startService(intent)
             } catch (_: Throwable) {
             }
+        }
+
+        fun startWatchdogBubble(context: Context) {
+            val intent = Intent(context, AgentForegroundService::class.java).apply {
+                action = ACTION_START_WATCHDOG_BUBBLE
+            }
+            context.startForegroundService(intent)
         }
 
         fun startManualLive(context: Context, initialPrompt: String = "") {

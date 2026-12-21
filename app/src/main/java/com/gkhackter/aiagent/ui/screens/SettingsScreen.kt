@@ -72,6 +72,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
     val silentMode by viewModel.silentLibraryMode.collectAsState()
     val wakeWordEnabled by viewModel.wakeWordEnabled.collectAsState()
     val mode2Enabled by viewModel.mode2Enabled.collectAsState()
+    val mode2NextStepEnabled by viewModel.mode2NextStepEnabled.collectAsState()
     val blackOverlay by viewModel.blackOverlayEnabled.collectAsState()
     val antiTheft by viewModel.antiTheftEnabled.collectAsState()
     val userName by viewModel.userDisplayName.collectAsState()
@@ -187,9 +188,15 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 )
                 SettingToggleRow(
                     title = "Mode 2 ऑफ़लाइन 'अनुमति दें' Watchdog",
-                    subtitle = "0-API लोकल ऑटो-परमिशन क्लिकर",
+                    subtitle = "केवल गोल घेरा चालू होने पर Gemini सुरक्षा कार्ड पर 0-API क्लिक",
                     checked = mode2Enabled,
                     onCheckedChange = { viewModel.setMode2Enabled(it) }
+                )
+                SettingToggleRow(
+                    title = "Auto Next Step रिले (Mode 2 के अंदर)",
+                    subtitle = "गोल घेरा चालू होने पर Gemini में NEXT_STEP दिखते ही ऑटो-भेजे (0 API)",
+                    checked = mode2NextStepEnabled,
+                    onCheckedChange = { viewModel.setMode2NextStepEnabled(it) }
                 )
                 SettingToggleRow(
                     title = "साइलेंट लाइब्रेरी मोड",

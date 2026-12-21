@@ -161,6 +161,15 @@ class SessionLifecycleManager(
         )
     }
 
+    fun clearGoalState() {
+        activeGoal = ""
+        lastAction = "नई चैट"
+        activeQueueId = 0L
+        activeChatId = 0L
+        isFreshNewChat = true
+        lastResumptionHandle = null
+    }
+
     fun stopSession() {
         isRunning = false
         isReconnecting.set(false)

@@ -98,6 +98,8 @@ class OverlayController(
     private val _blackOverlayVisible = MutableStateFlow(false)
     val blackOverlayVisible: StateFlow<Boolean> = _blackOverlayVisible.asStateFlow()
 
+    fun isBubbleVisible(): Boolean = orbView != null
+
     fun canDrawOverlays(): Boolean = try {
         Settings.canDrawOverlays(context)
     } catch (_: Throwable) {
@@ -193,6 +195,9 @@ class OverlayController(
             if (statusLabel.isNotBlank()) {
                 captionStepView?.text = statusLabel
             }
+            if (orbView != null) {
+                AgentRuntimeState.setFloatingBubbleActive(true)
+            }
             startObservingRuntimeState()
         }
     }
@@ -239,10 +244,12 @@ class OverlayController(
             orbView = null
             orbParams = null
             _killSwitchState.value = KillSwitchColorState.RED_STOPPED
+            AgentRuntimeState.setFloatingBubbleActive(false)
         }
     }
 
     fun shutdown() {
+        AgentRuntimeState.setFloatingBubbleActive(false)
         hideBlackOverlay()
         removeKillSwitch()
         overlayScope.cancel()
