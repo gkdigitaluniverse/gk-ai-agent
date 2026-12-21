@@ -61,7 +61,12 @@ jobs:
             echo "::error::Forbidden security API detected in app/src/main/"
             exit 1
           fi
-          ./gradlew detekt lintDebug --stacktrace
+          ./gradlew detekt lintDebug --stacktrace 2>&1 | tee static_output.log || {
+            grep -E "Error:|FAILURE:|What went wrong|Lint found|detekt|Exception|Caused by:" static_output.log | tail -n 25 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          }
 
       - name: Run Unit, Robolectric & Jetpack Compose UI Tests
         run: |

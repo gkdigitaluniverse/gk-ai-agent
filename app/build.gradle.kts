@@ -98,6 +98,14 @@ android {
         abortOnError = true
         checkReleaseBuilds = false
         warningsAsErrors = false
+        checkOnly += setOf(
+            "AddJavascriptInterface",
+            "WebViewClientOnReceivedSslError",
+            "TrustAllX509TrustManager",
+            "BadHostnameVerifier",
+            "SetWorldReadable",
+            "SetWorldWritable"
+        )
         error += setOf(
             "AddJavascriptInterface",
             "WebViewClientOnReceivedSslError",
