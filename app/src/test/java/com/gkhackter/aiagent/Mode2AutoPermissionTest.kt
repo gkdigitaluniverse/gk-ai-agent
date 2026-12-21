@@ -324,6 +324,56 @@ class Mode2AutoPermissionTest {
     }
 
     @Test
+    fun nextStepRelay_ignoresCreditBannerBelowDisclaimer_checks20Lines_andClicksScrollArrow() {
+        var fakeTime = 10_000L
+        val engine = Mode2AutoPermissionEngine { fakeTime }
+
+        // Simulates exact Screenshot_20261221-180637.png layout with credit limit banner below disclaimer
+        val screenshotLines = buildList {
+            add("लाइव लूप टेस्ट — स्टेप 1 / 4")
+            add(Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_TRIGGER)
+            repeat(12) { add("अतिरिक्त जानकारी लाइन #$it") }
+            add("Gemini एक एआई है और इससे ग़लतियाँ हो सकती हैं।")
+            add("तय सीमा से ज़्यादा इस्तेमाल ...")
+            add("ज़्यादा एआई क्रेडिट पाएँ")
+            add("आगे क्या करना है?")
+        }
+
+        // First: if circular scroll-to-bottom ↓ arrow is visible, tap it FIRST!
+        val scrollArrow = btn("arrow_down", "↓", 1700)
+        val scrollDecision = engine.evaluateNextStepRelay(
+            packageName = "com.google.android.apps.bard",
+            isFloatingBubbleActive = true,
+            nextStepEnabled = true,
+            triggerKeyword = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_TRIGGER,
+            replyText = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_REPLY,
+            responseTextLines = screenshotLines,
+            isGeminiGenerating = false,
+            inputNode = editBox(),
+            sendButtonNode = btn("send", "Send", 2020),
+            scrollToBottomArrow = scrollArrow
+        )
+        assertEquals(NextStepActionType.SCROLL_DOWN_TO_LATEST, scrollDecision.action)
+
+        // Second: once at bottom (no ↓ arrow), trigger found even 13 lines above disclaimer!
+        fakeTime = 12_500L
+        val sendDecision = engine.evaluateNextStepRelay(
+            packageName = "com.google.android.apps.bard",
+            isFloatingBubbleActive = true,
+            nextStepEnabled = true,
+            triggerKeyword = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_TRIGGER,
+            replyText = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_REPLY,
+            responseTextLines = screenshotLines,
+            isGeminiGenerating = false,
+            inputNode = editBox(),
+            sendButtonNode = btn("send", "Send", 2020),
+            scrollToBottomArrow = null
+        )
+        assertEquals(NextStepActionType.SEND_NEXT_STEP_PROMPT, sendDecision.action)
+        assertEquals(Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_REPLY, sendDecision.replyText)
+    }
+
+    @Test
     fun smartUrlResolverMapsKnownPortalsDirectly() {
         assertEquals("https://labs.google/fx/tools/flow", AgentAccessibilityService.resolveSmartUrl("Google Flow"))
         assertEquals("https://www.kaggle.com", AgentAccessibilityService.resolveSmartUrl("Kaggle"))

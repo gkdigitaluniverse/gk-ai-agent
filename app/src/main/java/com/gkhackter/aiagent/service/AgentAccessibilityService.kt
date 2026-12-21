@@ -994,6 +994,9 @@ class AgentAccessibilityService : AccessibilityService() {
         var inputSnap: UiNodeSnapshot? = null
         var sendNode: AccessibilityNodeInfo? = null
         var sendSnap: UiNodeSnapshot? = null
+        var scrollArrowNode: AccessibilityNodeInfo? = null
+        var scrollArrowSnap: UiNodeSnapshot? = null
+        val screenHeight = resources.displayMetrics.heightPixels
         var isGenerating = false
         var counter = 0
 
@@ -1042,6 +1045,36 @@ class AgentAccessibilityService : AccessibilityService() {
                     isGenerating = true
                 }
 
+                // Detect circular scroll-to-bottom ↓ arrow button on long Gemini responses
+                val isScrollArrow = (desc.lowercase().contains("scroll") && (desc.lowercase().contains("bottom") || desc.lowercase().contains("down"))) ||
+                    desc.contains("नीचे") ||
+                    text.trim() == "↓" ||
+                    (cls.contains("ImageButton", true) && rect.centerY() > screenHeight * 0.55f && rect.centerY() < screenHeight * 0.88f && rect.width() in 55..210 && rect.height() in 55..210)
+                if (isScrollArrow) {
+                    var cur: AccessibilityNodeInfo? = node
+                    var hops = 0
+                    while (cur != null && !cur.isClickable && hops < 3) {
+                        cur = cur.parent
+                        hops++
+                    }
+                    if (cur != null && cur.isClickable && cur.isEnabled) {
+                        scrollArrowNode = cur
+                        scrollArrowSnap = UiNodeSnapshot(
+                            id = id,
+                            text = text,
+                            contentDescription = desc,
+                            className = cls,
+                            isClickable = true,
+                            isVisibleToUser = true,
+                            top = rect.top,
+                            left = rect.left,
+                            right = rect.right,
+                            bottom = rect.bottom,
+                            isEnabled = true
+                        )
+                    }
+                }
+
                 if ((node.isClickable || node.parent?.isClickable == true) &&
                     Mode2AutoPermissionEngine.SEND_BUTTON_KEYWORDS.any { lowerLabel == it || lowerLabel.contains(it) }
                 ) {
@@ -1082,8 +1115,21 @@ class AgentAccessibilityService : AccessibilityService() {
             inputNode = inputSnap,
             sendButtonNode = sendSnap,
             autoLockEnabled = prefs.mode2AutoLockEnabled,
-            lockTriggerKeyword = prefs.mode2LockTriggerKeyword
+            lockTriggerKeyword = prefs.mode2LockTriggerKeyword,
+            scrollToBottomArrow = scrollArrowSnap
         )
+
+        if (decision.action == NextStepActionType.SCROLL_DOWN_TO_LATEST) {
+            val targetArrow = scrollArrowNode ?: return
+            markAgentActionWindow(1_500L)
+            val clicked = targetArrow.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            if (!clicked) {
+                val r = Rect()
+                targetArrow.getBoundsInScreen(r)
+                if (r.width() > 0 && r.height() > 0) performHumanTap(r.exactCenterX(), r.exactCenterY())
+            }
+            return
+        }
 
         if (decision.action == NextStepActionType.LOCK_PHONE_AND_STOP) {
             AgentRuntimeState.addFeedItem(

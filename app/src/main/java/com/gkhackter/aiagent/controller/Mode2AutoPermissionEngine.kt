@@ -38,7 +38,8 @@ enum class NextStepActionType {
     COOLDOWN_ACTIVE,
     ALREADY_HANDLED,
     SEND_NEXT_STEP_PROMPT,
-    LOCK_PHONE_AND_STOP
+    LOCK_PHONE_AND_STOP,
+    SCROLL_DOWN_TO_LATEST
 }
 
 data class NextStepDecision(
@@ -222,7 +223,8 @@ class Mode2AutoPermissionEngine(
         inputNode: UiNodeSnapshot?,
         sendButtonNode: UiNodeSnapshot? = null,
         autoLockEnabled: Boolean = true,
-        lockTriggerKeyword: String = DEFAULT_LOCK_TRIGGER
+        lockTriggerKeyword: String = DEFAULT_LOCK_TRIGGER,
+        scrollToBottomArrow: UiNodeSnapshot? = null
     ): NextStepDecision {
         if (!isFloatingBubbleActive) {
             return NextStepDecision(NextStepActionType.NO_OP, reason = "फ्लोटिंग गोल घेरा बंद है")
@@ -237,19 +239,36 @@ class Mode2AutoPermissionEngine(
         }
 
         val cleanReply = replyText.trim().ifEmpty { DEFAULT_NEXT_STEP_REPLY }
-        val filteredLines = responseTextLines
-            .map { it.trim() }
+        // First drop everything AT and BELOW Gemini's permanent bottom disclaimer line
+        // (ignores credit limit banners, "ज्यादा एआई क्रेडिट पाएँ", and input box hints!)
+        val trimmedList = responseTextLines.map { it.trim() }.filter { it.isNotEmpty() }
+        val disclaimerIdx = trimmedList.indexOfLast { isBottomDisclaimerLine(it) }
+        val contentAboveDisclaimer = if (disclaimerIdx >= 0) trimmedList.subList(0, disclaimerIdx) else trimmedList
+
+        val filteredLines = contentAboveDisclaimer
             .filter { line ->
-                line.isNotEmpty() &&
-                    !isBottomDisclaimerLine(line) &&
+                !isInputOrBannerLine(line) &&
                     !normalizeForExactMatch(line).equals(normalizeForExactMatch(cleanReply), ignoreCase = true)
             }
+
+        val now = clockMs()
+
+        // If Gemini shows a circular scroll-to-bottom ↓ arrow (long reply scrolled off screen),
+        // tap it FIRST so the bottom of the reply & any trigger line become visible!
+        if (scrollToBottomArrow != null && scrollToBottomArrow.isVisibleToUser && scrollToBottomArrow.isClickable) {
+            if (lastScrollTimestampMs == 0L || (now - lastScrollTimestampMs) >= SCROLL_COOLDOWN_MS) {
+                lastScrollTimestampMs = now
+                return NextStepDecision(
+                    action = NextStepActionType.SCROLL_DOWN_TO_LATEST,
+                    sendButtonNodeId = scrollToBottomArrow.id,
+                    reason = "लंबा जवाब नीचे छिपा है — ↓ स्क्रॉल बटन दबाया जा रहा है"
+                )
+            }
+        }
 
         if (filteredLines.isEmpty()) {
             return NextStepDecision(NextStepActionType.NO_OP, reason = "कोई नया जवाब टेक्स्ट नहीं मिला")
         }
-
-        val now = clockMs()
 
         // Inspect ONLY the bottom tail of the latest visible response (never old scrolled-up history)
         val tailStart = (filteredLines.size - MAX_TAIL_LINES_TO_CHECK).coerceAtLeast(0)
@@ -331,6 +350,11 @@ class Mode2AutoPermissionEngine(
         return DISCLAIMER_MARKERS.any { lower.contains(it) }
     }
 
+    private fun isInputOrBannerLine(line: String): Boolean {
+        val lower = line.lowercase()
+        return INPUT_BANNER_MARKERS.any { lower.contains(it) }
+    }
+
     private fun normalizeForExactMatch(raw: String): String {
         return raw.trim()
             .trimEnd('.', '।', '!', '?', ':', ',', ';', '"', '\'', ')', '(')
@@ -364,7 +388,7 @@ class Mode2AutoPermissionEngine(
         const val SCROLL_COOLDOWN_MS = 1_800L
         const val NEXT_STEP_COOLDOWN_MS = 15_000L
         const val LOCK_COOLDOWN_MS = 30_000L
-        private const val MAX_TAIL_LINES_TO_CHECK = 3
+        private const val MAX_TAIL_LINES_TO_CHECK = 20
 
         private val DISCLAIMER_MARKERS = listOf(
             "gemini एक एआई है",
@@ -374,6 +398,16 @@ class Mode2AutoPermissionEngine(
             "can make mistakes, so double-check",
             "आगे क्या",
             "ask gemini"
+        )
+
+        private val INPUT_BANNER_MARKERS = listOf(
+            "तय सीमा से ज़्यादा इस्तेमाल",
+            "तय सीमा से ज्यादा इस्तेमाल",
+            "ज़्यादा एआई क्रेडिट पाएँ",
+            "ज्यादा एआई क्रेडिट पाएं",
+            "आगे क्या करना है",
+            "get more ai credits",
+            "usage limit"
         )
 
         /**
