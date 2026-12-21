@@ -146,7 +146,7 @@ interface OsAuditDao {
 object OsFtsQueries {
     fun sanitizeMatchToken(raw: String): String {
         val tokens = raw.trim()
-            .replace(Regex("[^\\p{L}\\p{N}_\\s]+"), " ")
+            .replace(Regex("[^\\p{L}\\p{M}\\p{N}_\\s]+"), " ")
             .split(Regex("\\s+"))
             .filter { it.isNotBlank() }
         return tokens.joinToString(" ") { "\"$it\"*" }
