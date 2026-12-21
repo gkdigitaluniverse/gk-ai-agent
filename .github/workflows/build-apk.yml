@@ -55,7 +55,14 @@ jobs:
           fi
 
       - name: Run Unit, Robolectric & Jetpack Compose UI Tests
-        run: ./gradlew testDebugUnitTest
+        run: |
+          set -o pipefail
+          ./gradlew testDebugUnitTest --stacktrace 2>&1 | tee test_output.log || {
+            grep -E "^e: |FAILED|AssertionError|Unresolved|Exception|Error:" test_output.log | tail -n 25 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          }
 
       - name: Build Signed Release & Debug APKs
         env:
