@@ -51,6 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -147,7 +148,8 @@ internal fun SetupScreenContent(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = GkDesignTokens.Spacing.ScreenHorizontal),
+            .padding(horizontal = GkDesignTokens.Spacing.ScreenHorizontal)
+            .testTag("setup_lazy_list"),
         verticalArrangement = Arrangement.spacedBy(GkDesignTokens.Spacing.Sm),
         contentPadding = PaddingValues(vertical = GkDesignTokens.Spacing.Md)
     ) {

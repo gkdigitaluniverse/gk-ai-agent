@@ -44,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.gkhackter.aiagent.security.ApiKeyEntry
@@ -176,7 +177,8 @@ internal fun SettingsScreenContent(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = GkDesignTokens.Spacing.ScreenHorizontal),
+            .padding(horizontal = GkDesignTokens.Spacing.ScreenHorizontal)
+            .testTag("settings_lazy_list"),
         verticalArrangement = Arrangement.spacedBy(GkDesignTokens.Spacing.Sm),
         contentPadding = PaddingValues(vertical = GkDesignTokens.Spacing.Md)
     ) {

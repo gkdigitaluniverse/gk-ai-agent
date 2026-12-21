@@ -1,10 +1,12 @@
 package com.gkhackter.aiagent
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import com.gkhackter.aiagent.security.ApiKeyEntry
 import com.gkhackter.aiagent.ui.PermissionStatusSnapshot
 import com.gkhackter.aiagent.ui.screens.SettingsScreenContent
@@ -20,7 +22,7 @@ import org.robolectric.annotation.Config
 /**
  * PHASE 1 — STEP 9: Headless Robolectric Compose UI test verifying redesigned
  * SetupScreen and SettingsScreen preserve all frozen labels, Restricted Settings guide,
- * and interactive callbacks.
+ * and interactive callbacks using LazyColumn performScrollToNode.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -61,19 +63,19 @@ class SetupAndSettingsRedesignTest {
         composeRule.onNodeWithText("GK v5.0 अनुमतियाँ और सेटअप").assertIsDisplayed()
         composeRule.onNodeWithText("3/6").assertIsDisplayed()
 
-        // Expand Restricted Settings guide and tap App Info
-        composeRule.onNodeWithText("Android 13–16 / HyperOS Restricted Settings गाइड")
-            .performScrollTo()
-            .performClick()
-        composeRule.onNodeWithText("App Info खोलें")
-            .performScrollTo()
-            .performClick()
+        // Scroll LazyColumn to Restricted Settings guide, expand, and open App Info
+        composeRule.onNodeWithTag("setup_lazy_list")
+            .performScrollToNode(hasText("Android 13–16 / HyperOS Restricted Settings गाइड"))
+        composeRule.onNodeWithText("Android 13–16 / HyperOS Restricted Settings गाइड").performClick()
 
-        // Exact instrumented-test label preserved
-        composeRule.onNodeWithText("GK v5.0 शुरू करें")
-            .performScrollTo()
-            .assertIsDisplayed()
-            .performClick()
+        composeRule.onNodeWithTag("setup_lazy_list")
+            .performScrollToNode(hasText("App Info खोलें"))
+        composeRule.onNodeWithText("App Info खोलें").performClick()
+
+        // Scroll LazyColumn to exact instrumented-test label and tap it
+        composeRule.onNodeWithTag("setup_lazy_list")
+            .performScrollToNode(hasText("GK v5.0 शुरू करें"))
+        composeRule.onNodeWithText("GK v5.0 शुरू करें").assertExists().performClick()
 
         assertTrue(appInfoOpened)
         assertTrue(doneClicked)
@@ -82,7 +84,6 @@ class SetupAndSettingsRedesignTest {
     @Test
     fun settingsScreen_rendersKeyPoolTogglesAndAdvancedSection() {
         var verifyClicked = false
-        var advancedVisible = false
 
         composeRule.setContent {
             GkTheme(darkTheme = false) {
@@ -126,13 +127,19 @@ class SetupAndSettingsRedesignTest {
 
         composeRule.onNodeWithText("Gemini API Keys और 3-Gear Auto-Verify").assertIsDisplayed()
         composeRule.onNodeWithText("मुख्य").assertIsDisplayed()
-        composeRule.onNodeWithText("Auto-Verify").performScrollTo().performClick()
 
-        composeRule.onNodeWithText("Advanced / Developer").performScrollTo().performClick()
-        composeRule.onNodeWithText("एडवांस्ड सेव करें").performScrollTo().assertExists()
-        advancedVisible = true
+        composeRule.onNodeWithTag("settings_lazy_list")
+            .performScrollToNode(hasText("Auto-Verify"))
+        composeRule.onNodeWithText("Auto-Verify").performClick()
+
+        composeRule.onNodeWithTag("settings_lazy_list")
+            .performScrollToNode(hasText("Advanced / Developer"))
+        composeRule.onNodeWithText("Advanced / Developer").performClick()
+
+        composeRule.onNodeWithTag("settings_lazy_list")
+            .performScrollToNode(hasText("एडवांस्ड सेव करें"))
+        composeRule.onNodeWithText("एडवांस्ड सेव करें").assertExists()
 
         assertTrue(verifyClicked)
-        assertTrue(advancedVisible)
     }
 }
