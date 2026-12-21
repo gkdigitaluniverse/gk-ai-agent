@@ -232,6 +232,14 @@ class SecurePreferences(context: Context) {
         get() = prefs.getBoolean(KEY_MODE2_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_MODE2_ENABLED, value).apply()
 
+    var mode2Enabled: Boolean
+        get() = mode2OfflineWatchdogEnabled
+        set(value) { mode2OfflineWatchdogEnabled = value }
+
+    var antiTheftSensitivity: Float
+        get() = antiTheftMotionThreshold
+        set(value) { antiTheftMotionThreshold = value }
+
     var blackOverlayEnabled: Boolean
         get() = prefs.getBoolean(KEY_BLACK_OVERLAY, true)
         set(value) = prefs.edit().putBoolean(KEY_BLACK_OVERLAY, value).apply()
