@@ -1,7 +1,10 @@
 package com.gkhackter.aiagent.controller
 
 import android.animation.ValueAnimator
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
@@ -65,6 +68,57 @@ class OverlayController(
     private val onSilentToggleClicked: () -> Unit = {},
     private val onQuickCommandSubmitted: (String) -> Unit = {}
 ) {
+    companion object {
+        // Industrial Slate + Signal Emerald overlay palette (UI/UX Pro Max — zero neon purple/pink)
+        const val HEX_SURFACE_DARK = "#EE0F1623"
+        const val HEX_SURFACE_ELEVATED = "#161F30"
+        const val HEX_BORDER_SLATE = "#273449"
+        const val HEX_BORDER_EMERALD = "#059669"
+        const val HEX_EMERALD = "#059669"
+        const val HEX_EMERALD_BRIGHT = "#22C55E"
+        const val HEX_INFO = "#0284C7"
+        const val HEX_WARNING = "#D97706"
+        const val HEX_DANGER = "#DC2626"
+        const val HEX_DANGER_BRIGHT = HEX_DANGER_BRIGHT
+        const val HEX_SLATE = "#475569"
+        const val HEX_SLATE_MUTED = "#94A3B8"
+        const val HEX_TEXT_PRIMARY = "#F8FAFC"
+
+        /**
+         * Pure helper for brick-safety: returns WindowManager flags guaranteed to be
+         * non-touchable when screen is off or locked.
+         */
+        fun applyScreenOffBrickSafetyFlags(currentFlags: Int, screenIsOff: Boolean): Int {
+            return if (screenIsOff) {
+                currentFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            } else {
+                currentFlags
+            }
+        }
+
+        /**
+         * Pure overlay window type resolver prioritizing TYPE_ACCESSIBILITY_OVERLAY
+         * when requested by an AccessibilityService (Android 12–16 compliant), else
+         * falling back to TYPE_APPLICATION_OVERLAY when granted.
+         */
+        fun pickOverlayWindowType(
+            canDrawOverlays: Boolean,
+            allowAccessibilityFallback: Boolean,
+            preferAccessibilityOverlay: Boolean = false
+        ): Int? {
+            return when {
+                preferAccessibilityOverlay && allowAccessibilityFallback ->
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                canDrawOverlays ->
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                allowAccessibilityFallback ->
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                else -> null
+            }
+        }
+    }
+
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val overlayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -91,6 +145,50 @@ class OverlayController(
 
     private var stateCollectorJob: Job? = null
     private var autoCollapseRunnable: Runnable? = null
+    private var screenOffReceiverRegistered: Boolean = false
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                mainHandler.post {
+                    collapseControlPill()
+                    orbParams?.let { p ->
+                        p.flags = applyScreenOffBrickSafetyFlags(p.flags, screenIsOff = true)
+                        try {
+                            orbView?.let { windowManager.updateViewLayout(it, p) }
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    directStopParams?.let { p ->
+                        p.flags = applyScreenOffBrickSafetyFlags(p.flags, screenIsOff = true)
+                        try {
+                            directStopBtnView?.let { windowManager.updateViewLayout(it, p) }
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun registerScreenOffSafetyReceiver() {
+        if (screenOffReceiverRegistered) return
+        try {
+            context.registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            screenOffReceiverRegistered = true
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun unregisterScreenOffSafetyReceiver() {
+        if (!screenOffReceiverRegistered) return
+        try {
+            context.unregisterReceiver(screenOffReceiver)
+        } catch (_: Throwable) {
+        } finally {
+            screenOffReceiverRegistered = false
+        }
+    }
 
     private val _killSwitchState = MutableStateFlow(KillSwitchColorState.RED_STOPPED)
     val killSwitchState: StateFlow<KillSwitchColorState> = _killSwitchState.asStateFlow()
@@ -106,13 +204,12 @@ class OverlayController(
         false
     }
 
-    private fun resolveOverlayType(allowAccessibilityFallback: Boolean): Int? {
-        return when {
-            canDrawOverlays() -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            allowAccessibilityFallback -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-            else -> null
-        }
-    }
+    private fun resolveOverlayType(allowAccessibilityFallback: Boolean): Int? =
+        pickOverlayWindowType(
+            canDrawOverlays = canDrawOverlays(),
+            allowAccessibilityFallback = allowAccessibilityFallback,
+            preferAccessibilityOverlay = allowAccessibilityFallback
+        )
 
     /** Activates pure #000000 0% brightness full-screen overlay (ONLY for unattended scheduled runs). */
     fun showBlackOverlay(useAccessibilityOverlay: Boolean = false) {
@@ -198,6 +295,7 @@ class OverlayController(
             if (orbView != null) {
                 AgentRuntimeState.setFloatingBubbleActive(true)
             }
+            registerScreenOffSafetyReceiver()
             startObservingRuntimeState()
         }
     }
@@ -251,6 +349,7 @@ class OverlayController(
     fun shutdown() {
         AgentRuntimeState.setFloatingBubbleActive(false)
         hideBlackOverlay()
+        unregisterScreenOffSafetyReceiver()
         removeKillSwitch()
         overlayScope.cancel()
     }
@@ -290,7 +389,7 @@ class OverlayController(
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#E11D48"))
+                setColor(Color.parseColor(HEX_DANGER))
                 setStroke((1.5f * d).toInt(), Color.WHITE)
             }
             setOnClickListener {
@@ -456,8 +555,8 @@ class OverlayController(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 24 * d
-                setColor(Color.parseColor("#EE0A1120"))
-                setStroke((1.2f * d).toInt(), Color.parseColor("#38BDF8"))
+                setColor(Color.parseColor(HEX_SURFACE_DARK))
+                setStroke((1.2f * d).toInt(), Color.parseColor(HEX_BORDER_EMERALD))
             }
         }
 
@@ -497,7 +596,7 @@ class OverlayController(
         val statusHeader = TextView(context).apply {
             text = if (isMutedNow) "🔴 माइक बंद है (म्यूट)" else "🟢 माइक चालू है (सुन रहा है)"
             textSize = 12f
-            setTextColor(Color.parseColor(if (isMutedNow) "#FCA5A5" else "#6EE7B7"))
+            setTextColor(Color.parseColor(if (isMutedNow) "#FECACA" else HEX_EMERALD_BRIGHT))
             setPadding((4 * d).toInt(), 0, (4 * d).toInt(), (6 * d).toInt())
         }
         micStatusHeaderView = statusHeader
@@ -519,7 +618,7 @@ class OverlayController(
         }
         silentBtnView = silentBtn
 
-        val cmdBtn = makeActionChip("⌨ लिखें", "#1D4ED8") {
+        val cmdBtn = makeActionChip("⌨ लिखें", HEX_INFO) {
             expandQuickCommandInput()
         }
 
@@ -553,7 +652,7 @@ class OverlayController(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 14 * d
-                setColor(Color.parseColor("#17233D"))
+                setColor(Color.parseColor(HEX_SURFACE_ELEVATED))
                 setStroke((1f * d).toInt(), Color.parseColor("#334155"))
             }
             layoutParams = LinearLayout.LayoutParams((190 * d).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -640,7 +739,7 @@ class OverlayController(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 18 * d
-                setColor(Color.parseColor("#DF090F1E"))
+                setColor(Color.parseColor(HEX_SURFACE_DARK))
                 setStroke((1f * d).toInt(), Color.parseColor("#334155"))
             }
         }
@@ -657,14 +756,14 @@ class OverlayController(
             }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#00D4FF"))
+                setColor(Color.parseColor(HEX_EMERALD_BRIGHT))
             }
         }
 
         val stepText = TextView(context).apply {
             text = AgentRuntimeState.currentStepLabel.value.ifBlank { AgentRuntimeState.statusBanner.value }
             textSize = 11.5f
-            setTextColor(Color.parseColor("#38BDF8"))
+            setTextColor(Color.parseColor(HEX_BORDER_EMERALD))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -675,7 +774,7 @@ class OverlayController(
         val liveText = TextView(context).apply {
             text = AgentRuntimeState.liveCaption.value
             textSize = 12.5f
-            setTextColor(Color.parseColor("#F1F5F9"))
+            setTextColor(Color.parseColor(HEX_TEXT_PRIMARY))
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             setPadding(0, (3 * d).toInt(), 0, 0)
@@ -724,11 +823,11 @@ class OverlayController(
                 AgentRuntimeState.visualState.collectLatest { st ->
                     orbView?.setVisualState(st)
                     val dotColor = when (st) {
-                        JarvisVisualState.CONNECTED_LISTENING -> Color.parseColor("#00D4FF")
-                        JarvisVisualState.THINKING_ACTING -> Color.parseColor("#F59E0B")
-                        JarvisVisualState.SPEAKING -> Color.parseColor("#10B981")
-                        JarvisVisualState.PAUSED_MUTED -> Color.parseColor("#64748B")
-                        JarvisVisualState.TAMPER_ALERT -> Color.parseColor("#EF4444")
+                        JarvisVisualState.CONNECTED_LISTENING -> Color.parseColor(HEX_EMERALD_BRIGHT)
+                        JarvisVisualState.THINKING_ACTING -> Color.parseColor(HEX_WARNING)
+                        JarvisVisualState.SPEAKING -> Color.parseColor(HEX_EMERALD)
+                        JarvisVisualState.PAUSED_MUTED -> Color.parseColor(HEX_SLATE)
+                        JarvisVisualState.TAMPER_ALERT -> Color.parseColor(HEX_DANGER_BRIGHT)
                     }
                     (captionDotView?.background as? GradientDrawable)?.setColor(dotColor)
                 }
@@ -763,7 +862,7 @@ class OverlayController(
                 AgentRuntimeState.isMicMuted.collectLatest { muted ->
                     orbView?.setMicMuted(muted)
                     micStatusHeaderView?.text = if (muted) "🔴 माइक बंद है (म्यूट)" else "🟢 माइक चालू है (सुन रहा है)"
-                    micStatusHeaderView?.setTextColor(Color.parseColor(if (muted) "#FCA5A5" else "#6EE7B7"))
+                    micStatusHeaderView?.setTextColor(Color.parseColor(if (muted) "#FECACA" else HEX_EMERALD_BRIGHT))
                     pauseBtnView?.text = if (muted) "🎙️ माइक चालू करें" else "🔇 माइक बंद करें"
                     (pauseBtnView?.background as? GradientDrawable)?.setColor(
                         Color.parseColor(if (muted) "#059669" else "#991B1B")
@@ -804,7 +903,7 @@ class OverlayController(
             strokeCap = Paint.Cap.ROUND
         }
         private val slashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#EF4444")
+            color = Color.parseColor(HEX_DANGER_BRIGHT)
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
         }
@@ -871,11 +970,11 @@ class OverlayController(
             if (maxR <= 2f) return
 
             val (primaryColor, secondaryColor) = when (visualState) {
-                JarvisVisualState.CONNECTED_LISTENING -> Color.parseColor("#2563EB") to Color.parseColor("#00D4FF")
-                JarvisVisualState.THINKING_ACTING -> Color.parseColor("#8B5CF6") to Color.parseColor("#F59E0B")
-                JarvisVisualState.SPEAKING -> Color.parseColor("#10B981") to Color.parseColor("#34D399")
+                JarvisVisualState.CONNECTED_LISTENING -> Color.parseColor(HEX_EMERALD) to Color.parseColor(HEX_EMERALD_BRIGHT)
+                JarvisVisualState.THINKING_ACTING -> Color.parseColor(HEX_INFO) to Color.parseColor(HEX_WARNING)
+                JarvisVisualState.SPEAKING -> Color.parseColor(HEX_EMERALD) to Color.parseColor(HEX_EMERALD_BRIGHT)
                 JarvisVisualState.PAUSED_MUTED -> Color.parseColor("#475569") to Color.parseColor("#94A3B8")
-                JarvisVisualState.TAMPER_ALERT -> Color.parseColor("#DC2626") to Color.parseColor("#F87171")
+                JarvisVisualState.TAMPER_ALERT -> Color.parseColor("#DC2626") to Color.parseColor(HEX_DANGER_BRIGHT)
             }
 
             // Outer glowing aura
@@ -895,7 +994,7 @@ class OverlayController(
             val coreR = maxR * 0.64f
             corePaint.shader = RadialGradient(
                 cx, cy - coreR * 0.25f, coreR * 1.15f,
-                intArrayOf(primaryColor, Color.parseColor("#060B18")),
+                intArrayOf(primaryColor, Color.parseColor("#090D16")),
                 floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP
             )
@@ -975,12 +1074,12 @@ class OverlayController(
                 w / 2f,
                 h / 2f,
                 intArrayOf(
-                    Color.parseColor("#00D4FF"),
-                    Color.parseColor("#3B82F6"),
-                    Color.parseColor("#8B5CF6"),
-                    Color.parseColor("#EC4899"),
-                    Color.parseColor("#10B981"),
-                    Color.parseColor("#00D4FF")
+                    Color.parseColor(HEX_EMERALD_BRIGHT),
+                    Color.parseColor(HEX_SLATE),
+                    Color.parseColor(HEX_INFO),
+                    Color.parseColor(HEX_EMERALD_BRIGHT),
+                    Color.parseColor(HEX_EMERALD),
+                    Color.parseColor(HEX_EMERALD_BRIGHT)
                 ),
                 null
             )
@@ -991,14 +1090,14 @@ class OverlayController(
             // Soft wide halo edge
             outerPaint.shader = sweep
             outerPaint.strokeWidth = 9f * d
-            outerPaint.alpha = 95
+            outerPaint.alpha = 60
             rect.set(4.5f * d, 4.5f * d, w - 4.5f * d, h - 4.5f * d)
             canvas.drawRoundRect(rect, 24f * d, 24f * d, outerPaint)
 
             // Crisp bright inner neon rim
             innerPaint.shader = sweep
             innerPaint.strokeWidth = 2.6f * d
-            innerPaint.alpha = 225
+            innerPaint.alpha = 165
             rect.set(1.5f * d, 1.5f * d, w - 1.5f * d, h - 1.5f * d)
             canvas.drawRoundRect(rect, 24f * d, 24f * d, innerPaint)
         }
