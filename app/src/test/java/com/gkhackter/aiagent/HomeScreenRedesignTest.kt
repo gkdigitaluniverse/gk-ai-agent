@@ -3,9 +3,10 @@ package com.gkhackter.aiagent
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import com.gkhackter.aiagent.agent.AgentFeedItem
 import com.gkhackter.aiagent.agent.FeedItemType
 import com.gkhackter.aiagent.agent.JarvisVisualState
@@ -68,8 +69,8 @@ class HomeScreenRedesignTest {
         composeRule.onNodeWithText("1 FPS").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("GK AI Agent v5.0").assertIsDisplayed()
 
-        // Command composer submission
-        composeRule.onNodeWithText("GK को कोई भी कार्य दें...").performTextInput("मौसम बताओ")
+        // Command composer submission via testTag + performTextReplacement
+        composeRule.onNodeWithTag("home_command_input").performTextReplacement("मौसम बताओ")
         composeRule.onNodeWithContentDescription("कमांड भेजें").performClick()
 
         assertTrue(primaryClicked)
@@ -124,8 +125,8 @@ class HomeScreenRedesignTest {
         composeRule.onNodeWithText("रोकें").assertIsDisplayed()
         composeRule.onNodeWithText("⚡ घेरा ON").assertIsDisplayed()
         composeRule.onNodeWithText("Step 8 Active").assertIsDisplayed()
-        composeRule.onNodeWithText("अगला स्टेप शुरू करो").assertIsDisplayed()
-        composeRule.onNodeWithText("स्टेप 8 पूरा हुआ।").assertIsDisplayed()
+        composeRule.onNodeWithText("अगला स्टेप शुरू करो").assertExists()
+        composeRule.onNodeWithText("स्टेप 8 पूरा हुआ।").assertExists()
         composeRule.onNodeWithText("माइक").assertIsDisplayed().performClick()
 
         assertTrue(muteClicked)

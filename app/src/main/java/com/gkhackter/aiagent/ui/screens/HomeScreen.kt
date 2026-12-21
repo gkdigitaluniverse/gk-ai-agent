@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -46,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.gkhackter.aiagent.agent.AgentFeedItem
@@ -111,6 +114,7 @@ fun HomeScreen(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HomeScreenContent(
     isLive: Boolean,
@@ -136,7 +140,7 @@ internal fun HomeScreenContent(
 
     LaunchedEffect(feed.size) {
         if (feed.isNotEmpty()) {
-            listState.animateScrollToItem(feed.lastIndex)
+            listState.scrollToItem(feed.lastIndex)
         }
     }
 
@@ -197,21 +201,21 @@ internal fun HomeScreenContent(
             }
         }
 
-        // 2. Compact Companion Console (Orb + Live Status + Controls Strip)
+        // 2. Compact Companion Console (Orb + Live Status + Responsive Controls Strip)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = GkDesignTokens.Spacing.Sm),
+                .padding(vertical = GkDesignTokens.Spacing.Xs),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             AnimatedOrb(
                 visualState = visualState,
                 amplitude = amplitude,
                 isLiveActive = isLive,
-                size = 128.dp,
+                size = 116.dp,
                 onClick = onOrbClick
             )
-            Spacer(modifier = Modifier.height(GkDesignTokens.Spacing.Xs))
+            Spacer(modifier = Modifier.height(GkDesignTokens.Spacing.Xxs))
             Text(
                 text = statusText.ifBlank { "GK v5.0 तैयार • बोलें या टाइप करें" },
                 style = MaterialTheme.typography.bodyMedium,
@@ -226,12 +230,13 @@ internal fun HomeScreenContent(
                     tone = GkStatusTone.WARNING
                 )
             }
-            Spacer(modifier = Modifier.height(GkDesignTokens.Spacing.Sm))
+            Spacer(modifier = Modifier.height(GkDesignTokens.Spacing.Xs))
 
-            // Primary Controls Row (>=48dp accessible height on primary CTA)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(GkDesignTokens.Spacing.Xs),
-                verticalAlignment = Alignment.CenterVertically
+            // Responsive Controls Row (wraps cleanly on compact 320dp screens)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(GkDesignTokens.Spacing.Xs, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(GkDesignTokens.Spacing.Xs)
             ) {
                 Button(
                     onClick = onPrimaryLiveToggle,
@@ -335,7 +340,9 @@ internal fun HomeScreenContent(
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                         color = MaterialTheme.colorScheme.onSurface
                     ),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("home_command_input"),
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = Color.Transparent,
