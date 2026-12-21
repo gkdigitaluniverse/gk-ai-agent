@@ -580,40 +580,40 @@ class GeminiLiveClient(
         }
         // GK v5.0 Step 2: 0-API Local Micro-Agent Script Builder Tool
         arr.put(
-            tool(
-                name = "create_automation_script",
-                description = "Creates and saves a reusable 0-API local Micro-Agent script in Room DB that runs at 100ms/step with Auto Self-Healing.",
-                props = JSONObject()
-                    .put("name", strProp("Short Hindi/English script name"))
-                    .put("description", strProp("What this 0-API script automates"))
-                    .put("triggerType", strProp("ON_TEXT_APPEARS, SCHEDULE_DAILY, or MANUAL_RUN"))
-                    .put("triggerValue", strProp("Trigger text (for ON_TEXT_APPEARS) or HH:mm (for SCHEDULE_DAILY)"))
-                    .put("targetPackage", strProp("Target Android package name or empty for any app"))
-                    .put("stepsJson", strProp("JSON array of steps: [{action,targetText,contentDesc,textInput,waitMs}]")),
-                required = listOf("name", "triggerType", "stepsJson")
+            decl(
+                "create_automation_script",
+                "Creates and saves a reusable 0-API local Micro-Agent script in Room DB that runs at 100ms/step with Auto Self-Healing.",
+                JSONObject()
+                    .put("name", JSONObject().put("type", "STRING"))
+                    .put("description", JSONObject().put("type", "STRING"))
+                    .put("triggerType", JSONObject().put("type", "STRING"))
+                    .put("triggerValue", JSONObject().put("type", "STRING"))
+                    .put("targetPackage", JSONObject().put("type", "STRING"))
+                    .put("stepsJson", JSONObject().put("type", "STRING")),
+                listOf("name", "triggerType", "stepsJson")
             )
         )
 
         // GK v5.0 Step 3: Text-First Batched Actions (2-5 actions in 1 call)
         arr.put(
-            tool(
-                name = "execute_batch_actions",
-                description = "Executes 2 to 5 sequential UI actions (tap_id, type_text, swipe, wait, press_back) in a single fast batch.",
-                props = JSONObject()
-                    .put("actionsJson", strProp("JSON array of 1 to 5 UI actions")),
-                required = listOf("actionsJson")
+            decl(
+                "execute_batch_actions",
+                "Executes 2 to 5 sequential UI actions (tap_id, type_text, swipe, wait, press_back) in a single fast batch.",
+                JSONObject()
+                    .put("actionsJson", JSONObject().put("type", "STRING")),
+                listOf("actionsJson")
             )
         )
 
         // GK v5.0 Step 4: Mandatory AI Final Verification Gate
         arr.put(
-            tool(
-                name = "verify_complete",
-                description = "Mandatory final audit before marking any task DONE. Verifies real target screen and saved output.",
-                props = JSONObject()
-                    .put("goal", strProp("Original user goal"))
-                    .put("summary", strProp("Summary of collected/saved output")),
-                required = listOf("goal", "summary")
+            decl(
+                "verify_complete",
+                "Mandatory final audit before marking any task DONE. Verifies real target screen and saved output.",
+                JSONObject()
+                    .put("goal", JSONObject().put("type", "STRING"))
+                    .put("summary", JSONObject().put("type", "STRING")),
+                listOf("goal", "summary")
             )
         )
 
