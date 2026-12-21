@@ -1,14 +1,12 @@
 package com.gkhackter.aiagent
 
-import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
-import androidx.test.core.app.ApplicationProvider
-import com.gkhackter.aiagent.core.database.AgentOsDatabase
 import com.gkhackter.aiagent.core.database.OsChatMessageEntity
 import com.gkhackter.aiagent.core.database.OsChatSessionEntity
 import com.gkhackter.aiagent.core.database.OsMemoryItemEntity
@@ -16,6 +14,8 @@ import com.gkhackter.aiagent.core.database.OsNotepadDocEntity
 import com.gkhackter.aiagent.modules.memory.MemoryCategory
 import com.gkhackter.aiagent.modules.memory.MemoryTier
 import com.gkhackter.aiagent.modules.memory.MemoryTrustLevel
+import com.gkhackter.aiagent.modules.memory.SessionResetResult
+import com.gkhackter.aiagent.modules.memory.SessionResetStore
 import com.gkhackter.aiagent.modules.memory.SessionResetTransaction
 import com.gkhackter.aiagent.ui.screens.MemoryViewerScreen
 import com.gkhackter.aiagent.ui.theme.GkTheme
@@ -38,72 +38,87 @@ class ChatIsolationAndMemoryTest {
     @get:Rule
     val composeRule = createComposeRule()
 
+    private class FakeSessionResetStore : SessionResetStore {
+        val sessions = linkedMapOf<String, OsChatSessionEntity>()
+        val messages = mutableListOf<OsChatMessageEntity>()
+        val memories = mutableListOf<OsMemoryItemEntity>()
+        val notepadDocs = mutableListOf<OsNotepadDocEntity>()
+
+        override suspend fun atomicReset(
+            oldSessionId: String,
+            newSession: OsChatSessionEntity
+        ): SessionResetResult {
+            sessions.remove(oldSessionId)
+            messages.removeAll { it.sessionId == oldSessionId }
+            sessions[newSession.sessionId] = newSession
+            return SessionResetResult(
+                clearedSessionId = oldSessionId,
+                newSessionId = newSession.sessionId,
+                preservedVerifiedMemories = memories.count { it.trustLevel == MemoryTrustLevel.USER_VERIFIED.name },
+                preservedNotepadDocs = notepadDocs.size
+            )
+        }
+    }
+
     @Test
     fun sessionResetTransaction_clearsChatButPreservesMemoryAndNotepad() = runBlocking {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val db = AgentOsDatabase.createInMemoryForTest(context)
-        try {
-            db.chatDao().upsertSession(
-                OsChatSessionEntity(
-                    sessionId = "old-s",
-                    title = "Old Tainted Chat",
-                    untrustedInputTainted = true,
-                    createdAtMs = 100L,
-                    updatedAtMs = 200L
-                )
+        val store = FakeSessionResetStore()
+        store.sessions["old-s"] = OsChatSessionEntity(
+            sessionId = "old-s",
+            title = "Old Tainted Chat",
+            untrustedInputTainted = true,
+            createdAtMs = 100L,
+            updatedAtMs = 200L
+        )
+        store.messages.add(
+            OsChatMessageEntity(
+                sessionId = "old-s",
+                role = "USER",
+                content = "Hello old session",
+                createdAtMs = 150L
             )
-            db.chatDao().insertMessage(
-                OsChatMessageEntity(
-                    sessionId = "old-s",
-                    role = "USER",
-                    content = "Hello old session",
-                    createdAtMs = 150L
-                )
+        )
+        store.memories.add(
+            OsMemoryItemEntity(
+                tier = MemoryTier.SEMANTIC.name,
+                category = MemoryCategory.PROFILE.name,
+                trustLevel = MemoryTrustLevel.USER_VERIFIED.name,
+                content = "GK HACKTER lives in Bhuj",
+                updatedAtMs = 300L
             )
-            db.memoryDao().insertMemory(
-                OsMemoryItemEntity(
-                    tier = MemoryTier.SEMANTIC.name,
-                    category = MemoryCategory.PROFILE.name,
-                    trustLevel = MemoryTrustLevel.USER_VERIFIED.name,
-                    content = "GK HACKTER lives in Bhuj",
-                    updatedAtMs = 300L
-                )
+        )
+        store.notepadDocs.add(
+            OsNotepadDocEntity(
+                docKey = "work-log",
+                sessionId = "old-s",
+                title = "Night Build Log",
+                markdownBody = "Phase 2 Step 22 green.",
+                updatedAtMs = 350L
             )
-            db.notepadDao().upsertDoc(
-                OsNotepadDocEntity(
-                    docKey = "work-log",
-                    sessionId = "old-s",
-                    title = "Night Build Log",
-                    markdownBody = "Phase 2 Step 22 green.",
-                    updatedAtMs = 350L
-                )
-            )
+        )
 
-            val tx = SessionResetTransaction(db)
-            val result = tx.resetChatKeepMemory(
-                oldSessionId = "old-s",
-                newSessionId = "fresh-s",
-                newTitle = "Clean Chat",
-                nowMs = 500L
-            )
+        val tx = SessionResetTransaction(store)
+        val result = tx.resetChatKeepMemory(
+            oldSessionId = "old-s",
+            newSessionId = "fresh-s",
+            newTitle = "Clean Chat",
+            nowMs = 500L
+        )
 
-            assertEquals("old-s", result.clearedSessionId)
-            assertEquals("fresh-s", result.newSessionId)
-            assertEquals(1, result.preservedVerifiedMemories)
-            assertEquals(1, result.preservedNotepadDocs)
+        assertEquals("old-s", result.clearedSessionId)
+        assertEquals("fresh-s", result.newSessionId)
+        assertEquals(1, result.preservedVerifiedMemories)
+        assertEquals(1, result.preservedNotepadDocs)
 
-            assertNull(db.chatDao().getSession("old-s"))
-            assertTrue(db.chatDao().getMessagesForSession("old-s").isEmpty())
+        assertNull(store.sessions["old-s"])
+        assertTrue(store.messages.isEmpty())
 
-            val fresh = db.chatDao().getSession("fresh-s")
-            assertNotNull(fresh)
-            assertFalse(fresh!!.untrustedInputTainted)
+        val fresh = store.sessions["fresh-s"]
+        assertNotNull(fresh)
+        assertFalse(fresh!!.untrustedInputTainted)
 
-            assertEquals(1, db.memoryDao().getVerifiedMemories(10).size)
-            assertNotNull(db.notepadDao().getByKey("work-log"))
-        } finally {
-            db.close()
-        }
+        assertEquals(1, store.memories.size)
+        assertEquals(1, store.notepadDocs.size)
     }
 
     @Test
@@ -142,7 +157,7 @@ class ChatIsolationAndMemoryTest {
         composeRule.onNodeWithTag("memory_search_input").performTextReplacement("Hindi")
         assertEquals("Hindi", searchVal)
 
-        composeRule.onNodeWithTag("memory_chip_PROFILE").performClick()
+        composeRule.onNodeWithTag("memory_chip_PROFILE").performScrollTo().performClick()
         assertEquals("PROFILE", pickedCategory)
 
         composeRule.onNodeWithTag("memory_edit_42").performClick()

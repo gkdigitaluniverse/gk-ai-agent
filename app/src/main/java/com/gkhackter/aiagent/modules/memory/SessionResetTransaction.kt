@@ -13,16 +13,55 @@ data class SessionResetResult(
 )
 
 /**
+ * Pure JVM-testable atomic storage boundary for resetting a chat session while preserving
+ * long-term `os_memory_items` and isolated `os_notepad_docs`.
+ */
+interface SessionResetStore {
+    suspend fun atomicReset(
+        oldSessionId: String,
+        newSession: OsChatSessionEntity
+    ): SessionResetResult
+}
+
+/**
+ * Room 2.7 + `BundledSQLiteDriver` implementation using `useWriterConnection` + `immediateTransaction`.
+ */
+class RoomSessionResetStore(
+    private val database: AgentOsDatabase
+) : SessionResetStore {
+    override suspend fun atomicReset(
+        oldSessionId: String,
+        newSession: OsChatSessionEntity
+    ): SessionResetResult {
+        return database.useWriterConnection { transactor ->
+            transactor.immediateTransaction {
+                val chatDao = database.chatDao()
+                chatDao.deleteSession(oldSessionId)
+                chatDao.upsertSession(newSession)
+                val verifiedMemories = database.memoryDao().getVerifiedMemories(500).size
+                val notepadDocs = database.notepadDao().listAll().size
+                SessionResetResult(
+                    clearedSessionId = oldSessionId,
+                    newSessionId = newSession.sessionId,
+                    preservedVerifiedMemories = verifiedMemories,
+                    preservedNotepadDocs = notepadDocs
+                )
+            }
+        }
+    }
+}
+
+/**
  * PHASE 2 — STEP 22: Atomic Chat Reset Transaction.
  *
  * Deletes the old chat session (cascading to `os_chat_messages`) and creates a fresh
- * clean untainted session inside a single Room SQLite transaction (using Room 2.7
- * `useWriterConnection` + `immediateTransaction` for full `BundledSQLiteDriver` support),
- * while strictly preserving all long-term `os_memory_items` and isolated `os_notepad_docs`.
+ * clean untainted session inside a single atomic transaction while strictly preserving
+ * all long-term `os_memory_items` and isolated `os_notepad_docs`.
  */
 class SessionResetTransaction(
-    private val database: AgentOsDatabase
+    private val store: SessionResetStore
 ) {
+    constructor(database: AgentOsDatabase) : this(RoomSessionResetStore(database))
 
     suspend fun resetChatKeepMemory(
         oldSessionId: String,
@@ -30,31 +69,16 @@ class SessionResetTransaction(
         newTitle: String = "New Chat",
         nowMs: Long = System.currentTimeMillis()
     ): SessionResetResult {
-        return database.useWriterConnection { transactor ->
-            transactor.immediateTransaction {
-                val chatDao = database.chatDao()
-                chatDao.deleteSession(oldSessionId)
-                chatDao.upsertSession(
-                    OsChatSessionEntity(
-                        sessionId = newSessionId,
-                        title = newTitle,
-                        status = "ACTIVE",
-                        activePlanJson = "[]",
-                        stepCount = 0,
-                        untrustedInputTainted = false,
-                        createdAtMs = nowMs,
-                        updatedAtMs = nowMs
-                    )
-                )
-                val verifiedMemories = database.memoryDao().getVerifiedMemories(500).size
-                val notepadDocs = database.notepadDao().listAll().size
-                SessionResetResult(
-                    clearedSessionId = oldSessionId,
-                    newSessionId = newSessionId,
-                    preservedVerifiedMemories = verifiedMemories,
-                    preservedNotepadDocs = notepadDocs
-                )
-            }
-        }
+        val freshSession = OsChatSessionEntity(
+            sessionId = newSessionId,
+            title = newTitle,
+            status = "ACTIVE",
+            activePlanJson = "[]",
+            stepCount = 0,
+            untrustedInputTainted = false,
+            createdAtMs = nowMs,
+            updatedAtMs = nowMs
+        )
+        return store.atomicReset(oldSessionId, freshSession)
     }
 }
