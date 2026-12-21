@@ -22,8 +22,8 @@ android {
         applicationId = "com.gkhackter.aiagent"
         minSdk = 28
         targetSdk = 35
-        versionCode = 18
-        versionName = "5.0.1"
+        versionCode = 19
+        versionName = "5.0.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true

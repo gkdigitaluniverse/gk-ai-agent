@@ -73,6 +73,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
     val wakeWordEnabled by viewModel.wakeWordEnabled.collectAsState()
     val mode2Enabled by viewModel.mode2Enabled.collectAsState()
     val mode2NextStepEnabled by viewModel.mode2NextStepEnabled.collectAsState()
+    val mode2AutoLockEnabled by viewModel.mode2AutoLockEnabled.collectAsState()
     val blackOverlay by viewModel.blackOverlayEnabled.collectAsState()
     val antiTheft by viewModel.antiTheftEnabled.collectAsState()
     val userName by viewModel.userDisplayName.collectAsState()
@@ -193,10 +194,16 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     onCheckedChange = { viewModel.setMode2Enabled(it) }
                 )
                 SettingToggleRow(
-                    title = "Auto Next Step रिले (Mode 2 के अंदर)",
-                    subtitle = "गोल घेरा चालू होने पर Gemini में NEXT_STEP दिखते ही ऑटो-भेजे (0 API)",
+                    title = "Auto Next Step रिले (लूप-प्रूफ़, 0 API)",
+                    subtitle = "ट्रिगर: 'जय राम जी की नेक्स्ट स्टेप भेजो' → भेजता है: 'अगला स्टेप शुरू करो'",
                     checked = mode2NextStepEnabled,
                     onCheckedChange = { viewModel.setMode2NextStepEnabled(it) }
+                )
+                SettingToggleRow(
+                    title = "ऑटो-लॉक (सभी स्टेप पूरे होने पर)",
+                    subtitle = "ट्रिगर: 'जय राम जी की सभी स्टेप पूरे हुए मोबाइल को लॉक करो' (बैटरी सुरक्षित)",
+                    checked = mode2AutoLockEnabled,
+                    onCheckedChange = { viewModel.setMode2AutoLockEnabled(it) }
                 )
                 SettingToggleRow(
                     title = "साइलेंट लाइब्रेरी मोड",

@@ -1080,8 +1080,20 @@ class AgentAccessibilityService : AccessibilityService() {
             responseTextLines = responseLines,
             isGeminiGenerating = isGenerating,
             inputNode = inputSnap,
-            sendButtonNode = sendSnap
+            sendButtonNode = sendSnap,
+            autoLockEnabled = prefs.mode2AutoLockEnabled,
+            lockTriggerKeyword = prefs.mode2LockTriggerKeyword
         )
+
+        if (decision.action == NextStepActionType.LOCK_PHONE_AND_STOP) {
+            AgentRuntimeState.addFeedItem(
+                FeedItemType.ACTION_MILESTONE,
+                "🔒 सभी स्टेप पूरे हुए — फ़ोन सुरक्षित लॉक करके गोल घेरा बंद किया गया।"
+            )
+            AgentForegroundService.stopAll(this)
+            lockScreenAutoSleep()
+            return
+        }
 
         if (decision.action != NextStepActionType.SEND_NEXT_STEP_PROMPT) return
         val targetEdit = inputNode ?: return

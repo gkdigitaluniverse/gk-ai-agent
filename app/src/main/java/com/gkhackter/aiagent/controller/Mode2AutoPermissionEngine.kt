@@ -37,7 +37,8 @@ enum class NextStepActionType {
     WAITING_GENERATION,
     COOLDOWN_ACTIVE,
     ALREADY_HANDLED,
-    SEND_NEXT_STEP_PROMPT
+    SEND_NEXT_STEP_PROMPT,
+    LOCK_PHONE_AND_STOP
 }
 
 data class NextStepDecision(
@@ -49,15 +50,20 @@ data class NextStepDecision(
 )
 
 /**
- * Mode 2 (v5.0.1): Unified 100% Offline Gemini Watchdog + Built-in Auto Next Step Relay (0 API).
+ * Mode 2 (v5.0.2): Unified 100% Offline Gemini Watchdog + Loop-Proof Relay + Auto-Lock (0 API).
  *
  * Hard Guarantees:
  * 1. NEVER fires unless the floating bubble ("गोल घेरा") is actively running (`isFloatingBubbleActive == true`).
  * 2. Strict Gemini package lock (`com.google.android.apps.bard`, `com.google.android.googlequicksearchbox`).
  * 3. Zero false-positive scrolling on normal Gemini chats: requires an authentic Gemini safety-card
- *    warning marker (never loose chat words like "permission dein" or "command chalao").
- * 4. 5-second cooldown on permission clicks; 15-second cooldown + message-signature deduplication on
- *    `NEXT_STEP` auto-relay so the same response is never sent twice.
+ *    warning marker.
+ * 4. Loop-Proof 3-Lock Auto Next Step Relay:
+ *    - Unique standalone Hindi trigger: "जय राम जी की नेक्स्ट स्टेप भेजो"
+ *    - Different auto-reply sent to prompt box: "अगला स्टेप शुरू करो" (never contains the trigger!)
+ *    - Ignores Gemini's permanent bottom disclaimer line and deduplicates handled response blocks.
+ * 5. Battery-Safe Auto-Lock Trigger:
+ *    - Unique standalone Hindi trigger: "जय राम जी की सभी स्टेप पूरे हुए मोबाइल को लॉक करो"
+ *    - Immediately locks the phone via AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN and stops bubble.
  */
 class Mode2AutoPermissionEngine(
     private val clockMs: () -> Long = { System.currentTimeMillis() }
@@ -72,7 +78,16 @@ class Mode2AutoPermissionEngine(
     private var lastNextStepSentMs: Long = 0L
 
     @Volatile
+    private var lastLockTimestampMs: Long = 0L
+
+    @Volatile
+    private var lockedAwaitingNewReply: Boolean = false
+
+    @Volatile
     private var lastHandledNextStepSignature: String = ""
+
+    @Volatile
+    private var lastHandledLockSignature: String = ""
 
     fun evaluate(
         packageName: String?,
@@ -189,10 +204,12 @@ class Mode2AutoPermissionEngine(
     }
 
     /**
-     * Built-in 0-API Auto Next Step Relay inside Mode 2:
-     * Detects when Gemini finishes a step and outputs the isolated trigger keyword (default `NEXT_STEP`),
-     * then automatically pastes `replyText` into Gemini's prompt box and taps Send — ONLY when the
-     * floating bubble is active.
+     * Loop-Proof 0-API Relay + Auto-Lock inside Mode 2:
+     * - Filters out Gemini's permanent bottom disclaimer line and the user's own reply text.
+     * - Checks AUTO-LOCK trigger FIRST (priority safety).
+     * - Matches ONLY standalone trimmed lines (never embedded substrings inside explanations).
+     * - Unlocks `lockedAwaitingNewReply` only after Gemini starts generating a new turn or shows
+     *   a genuinely different response block.
      */
     fun evaluateNextStepRelay(
         packageName: String?,
@@ -203,37 +220,92 @@ class Mode2AutoPermissionEngine(
         responseTextLines: List<String>,
         isGeminiGenerating: Boolean,
         inputNode: UiNodeSnapshot?,
-        sendButtonNode: UiNodeSnapshot? = null
+        sendButtonNode: UiNodeSnapshot? = null,
+        autoLockEnabled: Boolean = true,
+        lockTriggerKeyword: String = DEFAULT_LOCK_TRIGGER
     ): NextStepDecision {
         if (!isFloatingBubbleActive) {
             return NextStepDecision(NextStepActionType.NO_OP, reason = "फ्लोटिंग गोल घेरा बंद है")
-        }
-        if (!nextStepEnabled) {
-            return NextStepDecision(NextStepActionType.NO_OP, reason = "Auto Next Step बंद है")
         }
         if (packageName !in ALLOWED_GEMINI_PACKAGES) {
             return NextStepDecision(NextStepActionType.NO_OP, reason = "गैर-Gemini ऐप")
         }
         if (isGeminiGenerating) {
+            // A fresh Gemini generation has begun — unlock the relay for the upcoming completed reply!
+            lockedAwaitingNewReply = false
             return NextStepDecision(NextStepActionType.WAITING_GENERATION, reason = "Gemini अभी जवाब लिख रहा है")
         }
 
-        val cleanTrigger = triggerKeyword.trim().ifEmpty { DEFAULT_NEXT_STEP_TRIGGER }
-        val cleanReply = replyText.trim().ifEmpty { DEFAULT_NEXT_STEP_TRIGGER }
-        val now = clockMs()
-        if (lastNextStepSentMs > 0L && (now - lastNextStepSentMs) < NEXT_STEP_COOLDOWN_MS) {
-            return NextStepDecision(NextStepActionType.COOLDOWN_ACTIVE, reason = "Next Step कूलडाउन सक्रिय")
+        val cleanReply = replyText.trim().ifEmpty { DEFAULT_NEXT_STEP_REPLY }
+        val filteredLines = responseTextLines
+            .map { it.trim() }
+            .filter { line ->
+                line.isNotEmpty() &&
+                    !isBottomDisclaimerLine(line) &&
+                    !normalizeForExactMatch(line).equals(normalizeForExactMatch(cleanReply), ignoreCase = true)
+            }
+
+        if (filteredLines.isEmpty()) {
+            return NextStepDecision(NextStepActionType.NO_OP, reason = "कोई नया जवाब टेक्स्ट नहीं मिला")
         }
 
-        // Match trigger keyword as a standalone line or isolated token in the visible Gemini response
-        val matchedIndex = responseTextLines.indexOfLast { line ->
-            val trimmed = line.trim()
-            trimmed.equals(cleanTrigger, ignoreCase = true) ||
-                Regex("(^|\\s)${Regex.escape(cleanTrigger)}(\\s|$|[.!?,:])", RegexOption.IGNORE_CASE)
-                    .containsMatchIn(trimmed)
+        val now = clockMs()
+
+        // Inspect ONLY the bottom tail of the latest visible response (never old scrolled-up history)
+        val tailStart = (filteredLines.size - MAX_TAIL_LINES_TO_CHECK).coerceAtLeast(0)
+        val tailLines = filteredLines.subList(tailStart, filteredLines.size)
+
+        // Build full bottom-response signature from up to 6 lines preceding the bottom edge
+        val sigStart = (filteredLines.size - 6).coerceAtLeast(0)
+        val responseSignature = filteredLines.subList(sigStart, filteredLines.size)
+            .joinToString("|")
+            .take(360)
+
+        // PRIORITY 1: Auto-Lock trigger (when all steps are complete — protects battery while charging)
+        if (autoLockEnabled) {
+            val cleanLockTrigger = normalizeForExactMatch(lockTriggerKeyword.ifBlank { DEFAULT_LOCK_TRIGGER })
+            val lockMatchIdx = tailLines.indexOfLast { line ->
+                normalizeForExactMatch(line).equals(cleanLockTrigger, ignoreCase = true)
+            }
+            if (lockMatchIdx >= 0) {
+                if (lastLockTimestampMs > 0L && (now - lastLockTimestampMs) < LOCK_COOLDOWN_MS) {
+                    return NextStepDecision(NextStepActionType.COOLDOWN_ACTIVE, reason = "ऑटो-लॉक कूलडाउन सक्रिय")
+                }
+                if (responseSignature.isNotEmpty() && responseSignature == lastHandledLockSignature) {
+                    return NextStepDecision(NextStepActionType.ALREADY_HANDLED, reason = "ऑटो-लॉक पहले ही चलाया जा चुका है")
+                }
+                lastLockTimestampMs = now
+                lastHandledLockSignature = responseSignature
+                return NextStepDecision(
+                    action = NextStepActionType.LOCK_PHONE_AND_STOP,
+                    reason = "सभी स्टेप पूरे हुए — फ़ोन सुरक्षित लॉक किया जा रहा है (0 API)"
+                )
+            }
         }
-        if (matchedIndex < 0) {
-            return NextStepDecision(NextStepActionType.NO_OP, reason = "ट्रिगर '$cleanTrigger' नहीं मिला")
+
+        // PRIORITY 2: Auto Next Step Relay
+        if (!nextStepEnabled) {
+            return NextStepDecision(NextStepActionType.NO_OP, reason = "Auto Next Step बंद है")
+        }
+
+        val cleanTrigger = normalizeForExactMatch(triggerKeyword.ifBlank { DEFAULT_NEXT_STEP_TRIGGER })
+        val matchedTailIdx = tailLines.indexOfLast { line ->
+            normalizeForExactMatch(line).equals(cleanTrigger, ignoreCase = true)
+        }
+        if (matchedTailIdx < 0) {
+            return NextStepDecision(NextStepActionType.NO_OP, reason = "ट्रिगर '$triggerKeyword' आख़िरी लाइनों में नहीं मिला")
+        }
+
+        if (responseSignature.isNotEmpty() && responseSignature == lastHandledNextStepSignature) {
+            return NextStepDecision(NextStepActionType.ALREADY_HANDLED, reason = "यह जवाब पहले भेजा जा चुका है")
+        }
+
+        if (lockedAwaitingNewReply && responseSignature == lastHandledNextStepSignature) {
+            return NextStepDecision(NextStepActionType.ALREADY_HANDLED, reason = "नए जवाब का इंतज़ार है")
+        }
+
+        if (lastNextStepSentMs > 0L && (now - lastNextStepSentMs) < NEXT_STEP_COOLDOWN_MS) {
+            return NextStepDecision(NextStepActionType.COOLDOWN_ACTIVE, reason = "Next Step कूलडाउन सक्रिय")
         }
 
         val targetInput = inputNode
@@ -241,32 +313,40 @@ class Mode2AutoPermissionEngine(
             return NextStepDecision(NextStepActionType.NO_OP, reason = "Gemini प्रॉम्प्ट बॉक्स नहीं मिला")
         }
 
-        // Build a deterministic signature from lines around the matched trigger to avoid double-sending
-        val windowStart = (matchedIndex - 2).coerceAtLeast(0)
-        val windowEnd = (matchedIndex + 2).coerceAtMost(responseTextLines.lastIndex)
-        val signature = responseTextLines.subList(windowStart, windowEnd + 1)
-            .joinToString("|") { it.trim() }
-            .take(240)
-        if (signature.isNotEmpty() && signature == lastHandledNextStepSignature) {
-            return NextStepDecision(NextStepActionType.ALREADY_HANDLED, reason = "यह NEXT_STEP पहले भेजा जा चुका है")
-        }
-
-        lastHandledNextStepSignature = signature
+        // Unlock & record this exact response signature forever until a brand-new response appears
+        lockedAwaitingNewReply = true
+        lastHandledNextStepSignature = responseSignature
         lastNextStepSentMs = now
         return NextStepDecision(
             action = NextStepActionType.SEND_NEXT_STEP_PROMPT,
             inputNodeId = targetInput.id,
             sendButtonNodeId = sendButtonNode?.takeIf { it.isVisibleToUser && it.isClickable && it.isEnabled }?.id,
             replyText = cleanReply,
-            reason = "'$cleanTrigger' मिला — '$cleanReply' भेजने के लिए तैयार (0 API)"
+            reason = "'$triggerKeyword' मिला — '$cleanReply' भेजने के लिए तैयार (0 API)"
         )
+    }
+
+    private fun isBottomDisclaimerLine(line: String): Boolean {
+        val lower = line.lowercase()
+        return DISCLAIMER_MARKERS.any { lower.contains(it) }
+    }
+
+    private fun normalizeForExactMatch(raw: String): String {
+        return raw.trim()
+            .trimEnd('.', '।', '!', '?', ':', ',', ';', '"', '\'', ')', '(')
+            .trimStart('"', '\'', '(', '`')
+            .replace(Regex("\\s+"), " ")
+            .trim()
     }
 
     fun resetStateForTest() {
         lastClickTimestampMs = 0L
         lastScrollTimestampMs = 0L
         lastNextStepSentMs = 0L
+        lastLockTimestampMs = 0L
+        lockedAwaitingNewReply = false
         lastHandledNextStepSignature = ""
+        lastHandledLockSignature = ""
     }
 
     fun resetCooldownForTest() = resetStateForTest()
@@ -277,15 +357,28 @@ class Mode2AutoPermissionEngine(
             "com.google.android.googlequicksearchbox"
         )
         const val FLAGGED_WARNING_TEXT = "This action has been flagged as potentially unsafe"
-        const val DEFAULT_NEXT_STEP_TRIGGER = "NEXT_STEP"
+        const val DEFAULT_NEXT_STEP_TRIGGER = "जय राम जी की नेक्स्ट स्टेप भेजो"
+        const val DEFAULT_NEXT_STEP_REPLY = "अगला स्टेप शुरू करो"
+        const val DEFAULT_LOCK_TRIGGER = "जय राम जी की सभी स्टेप पूरे हुए मोबाइल को लॉक करो"
         const val COOLDOWN_MS = 5_000L
         const val SCROLL_COOLDOWN_MS = 1_800L
         const val NEXT_STEP_COOLDOWN_MS = 15_000L
+        const val LOCK_COOLDOWN_MS = 30_000L
+        private const val MAX_TAIL_LINES_TO_CHECK = 3
+
+        private val DISCLAIMER_MARKERS = listOf(
+            "gemini एक एआई है",
+            "इससे ग़लतियाँ हो सकती हैं",
+            "इससे गलतियां हो सकती हैं",
+            "gemini is ai and can make mistakes",
+            "can make mistakes, so double-check",
+            "आगे क्या",
+            "ask gemini"
+        )
 
         /**
          * Strict Gemini safety-card markers ONLY.
-         * Deliberately excludes loose chat words ("permission dein", "command chalao", etc.)
-         * so normal Gemini conversations NEVER trigger false scrolls or clicks.
+         * Deliberately excludes loose chat words so normal Gemini conversations NEVER trigger false scrolls.
          */
         val STRICT_WARNING_MARKERS = listOf(
             "this action has been flagged as potentially unsafe",

@@ -242,19 +242,31 @@ class SecurePreferences(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_MODE2_NEXT_STEP_ENABLED, value).apply()
 
     var nextStepTriggerKeyword: String
-        get() = prefs.getString(KEY_NEXT_STEP_TRIGGER, DEFAULT_NEXT_STEP_KEYWORD)?.trim().orEmpty()
-            .ifEmpty { DEFAULT_NEXT_STEP_KEYWORD }
+        get() = prefs.getString(KEY_NEXT_STEP_TRIGGER, DEFAULT_NEXT_STEP_TRIGGER)?.trim().orEmpty()
+            .ifEmpty { DEFAULT_NEXT_STEP_TRIGGER }
         set(value) = prefs.edit().putString(
             KEY_NEXT_STEP_TRIGGER,
-            value.trim().ifEmpty { DEFAULT_NEXT_STEP_KEYWORD }
+            value.trim().ifEmpty { DEFAULT_NEXT_STEP_TRIGGER }
         ).apply()
 
     var nextStepReplyText: String
-        get() = prefs.getString(KEY_NEXT_STEP_REPLY, DEFAULT_NEXT_STEP_KEYWORD)?.trim().orEmpty()
-            .ifEmpty { DEFAULT_NEXT_STEP_KEYWORD }
+        get() = prefs.getString(KEY_NEXT_STEP_REPLY, DEFAULT_NEXT_STEP_REPLY)?.trim().orEmpty()
+            .ifEmpty { DEFAULT_NEXT_STEP_REPLY }
         set(value) = prefs.edit().putString(
             KEY_NEXT_STEP_REPLY,
-            value.trim().ifEmpty { DEFAULT_NEXT_STEP_KEYWORD }
+            value.trim().ifEmpty { DEFAULT_NEXT_STEP_REPLY }
+        ).apply()
+
+    var mode2AutoLockEnabled: Boolean
+        get() = prefs.getBoolean(KEY_MODE2_AUTO_LOCK_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_MODE2_AUTO_LOCK_ENABLED, value).apply()
+
+    var mode2LockTriggerKeyword: String
+        get() = prefs.getString(KEY_MODE2_LOCK_TRIGGER, DEFAULT_LOCK_TRIGGER)?.trim().orEmpty()
+            .ifEmpty { DEFAULT_LOCK_TRIGGER }
+        set(value) = prefs.edit().putString(
+            KEY_MODE2_LOCK_TRIGGER,
+            value.trim().ifEmpty { DEFAULT_LOCK_TRIGGER }
         ).apply()
 
     var autoNextStepCount: Int
@@ -343,8 +355,10 @@ class SecurePreferences(context: Context) {
         private const val KEY_MODE1_ENABLED = "mode1_enabled"
         private const val KEY_MODE2_ENABLED = "mode2_enabled"
         private const val KEY_MODE2_NEXT_STEP_ENABLED = "mode2_next_step_relay_enabled"
-        private const val KEY_NEXT_STEP_TRIGGER = "mode2_next_step_trigger"
-        private const val KEY_NEXT_STEP_REPLY = "mode2_next_step_reply"
+        private const val KEY_NEXT_STEP_TRIGGER = "mode2_next_step_trigger_v502"
+        private const val KEY_NEXT_STEP_REPLY = "mode2_next_step_reply_v502"
+        private const val KEY_MODE2_AUTO_LOCK_ENABLED = "mode2_auto_lock_enabled"
+        private const val KEY_MODE2_LOCK_TRIGGER = "mode2_lock_trigger_v502"
         private const val KEY_AUTO_NEXT_STEP_COUNT = "auto_next_step_count"
         private const val KEY_BLACK_OVERLAY = "black_overlay_enabled"
         private const val KEY_SETUP_COMPLETED = "setup_completed"
@@ -353,7 +367,9 @@ class SecurePreferences(context: Context) {
 
         const val DEFAULT_USER_NAME = "जीके"
         const val DEFAULT_VOICE_NAME = "Charon"
-        const val DEFAULT_NEXT_STEP_KEYWORD = "NEXT_STEP"
+        const val DEFAULT_NEXT_STEP_TRIGGER = "जय राम जी की नेक्स्ट स्टेप भेजो"
+        const val DEFAULT_NEXT_STEP_REPLY = "अगला स्टेप शुरू करो"
+        const val DEFAULT_LOCK_TRIGGER = "जय राम जी की सभी स्टेप पूरे हुए मोबाइल को लॉक करो"
         val ALLOWED_VOICES = listOf("Charon", "Fenrir", "Puck", "Aoede", "Kore")
 
         const val DEFAULT_GEAR1_MODELS = "gemma-4-26b-a4b-it,gemma-4-31b-it"

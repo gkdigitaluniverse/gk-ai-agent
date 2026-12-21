@@ -136,6 +136,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _mode2NextStepEnabled = MutableStateFlow(prefs.mode2NextStepRelayEnabled)
     val mode2NextStepEnabled: StateFlow<Boolean> = _mode2NextStepEnabled.asStateFlow()
 
+    private val _mode2AutoLockEnabled = MutableStateFlow(prefs.mode2AutoLockEnabled)
+    val mode2AutoLockEnabled: StateFlow<Boolean> = _mode2AutoLockEnabled.asStateFlow()
+
     private val _blackOverlayEnabled = MutableStateFlow(prefs.blackOverlayEnabled)
     val blackOverlayEnabled: StateFlow<Boolean> = _blackOverlayEnabled.asStateFlow()
 
@@ -356,6 +359,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefs.mode2NextStepRelayEnabled = enabled
         _mode2NextStepEnabled.value = enabled
         AgentRuntimeState.syncMode2NextStep(enabled)
+    }
+
+    fun setMode2AutoLockEnabled(enabled: Boolean) {
+        prefs.mode2AutoLockEnabled = enabled
+        _mode2AutoLockEnabled.value = enabled
     }
 
     fun toggleWatchdogBubble() {

@@ -37,7 +37,7 @@ class Mode2AutoPermissionTest {
     )
 
     @Test
-    fun bubbleOff_blocksBothWatchdogAndNextStepCompletely() {
+    fun bubbleOff_blocksWatchdogNextStepAndAutoLockCompletely() {
         val engine = Mode2AutoPermissionEngine { 10_000L }
 
         val permDecision = engine.evaluate(
@@ -53,22 +53,33 @@ class Mode2AutoPermissionTest {
             packageName = "com.google.android.apps.bard",
             isFloatingBubbleActive = false,
             nextStepEnabled = true,
-            triggerKeyword = "NEXT_STEP",
-            replyText = "NEXT_STEP",
-            responseTextLines = listOf("Step 1 done.", "NEXT_STEP"),
+            triggerKeyword = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_TRIGGER,
+            replyText = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_REPLY,
+            responseTextLines = listOf("स्टेप 1 पूरा हुआ।", Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_TRIGGER),
             isGeminiGenerating = false,
             inputNode = editBox(),
             sendButtonNode = btn("send", "Send", 2020)
         )
         assertEquals(NextStepActionType.NO_OP, nextStepDecision.action)
+
+        val lockDecision = engine.evaluateNextStepRelay(
+            packageName = "com.google.android.apps.bard",
+            isFloatingBubbleActive = false,
+            nextStepEnabled = true,
+            triggerKeyword = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_TRIGGER,
+            replyText = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_REPLY,
+            responseTextLines = listOf(Mode2AutoPermissionEngine.DEFAULT_LOCK_TRIGGER),
+            isGeminiGenerating = false,
+            inputNode = editBox(),
+            autoLockEnabled = true,
+            lockTriggerKeyword = Mode2AutoPermissionEngine.DEFAULT_LOCK_TRIGGER
+        )
+        assertEquals(NextStepActionType.NO_OP, lockDecision.action)
     }
 
     @Test
     fun normalGeminiChatWithLooseWordsNeverTriggersScrollOrClick() {
         val engine = Mode2AutoPermissionEngine { 10_000L }
-
-        // Even if the user discusses "permission dein" or "command chalao" in normal chat,
-        // Mode 2 MUST NOT scroll or click unless an authentic safety warning card is present!
         val decision = engine.evaluate(
             packageName = "com.google.android.apps.bard",
             warningCardText = "User: permission dein aur command chalao\nGemini: Theek hai, main plan bana raha hoon.",
@@ -111,7 +122,6 @@ class Mode2AutoPermissionTest {
         assertEquals(Mode2ActionType.CLICK_TOP_PERMISSION_BUTTON, first.action)
         assertEquals("btn_top", first.targetNodeId)
 
-        // 3.0s later -> blocked by strict 5.0s cooldown
         fakeTime = 13_000L
         val second = engine.evaluate(
             packageName = "com.google.android.apps.bard",
@@ -122,7 +132,6 @@ class Mode2AutoPermissionTest {
         )
         assertEquals(Mode2ActionType.COOLDOWN_ACTIVE, second.action)
 
-        // 5.5s later -> Hinglish "Permission dein" skipping top chat bubble
         fakeTime = 15_500L
         val third = engine.evaluate(
             packageName = "com.google.android.apps.bard",
@@ -158,7 +167,6 @@ class Mode2AutoPermissionTest {
     @Test
     fun blocksDangerousDatabaseDeleteCardsAndNeverClicksDeny() {
         val engine = Mode2AutoPermissionEngine { 10_000L }
-
         val dangerous = engine.evaluate(
             packageName = "com.google.android.apps.bard",
             warningCardText = "This action has been flagged as potentially unsafe: DROP TABLE orders",
@@ -179,84 +187,140 @@ class Mode2AutoPermissionTest {
     }
 
     @Test
-    fun nextStepRelay_waitsDuringGeneration_sendsOnce_andDeduplicates() {
+    fun nextStepRelay_filtersDisclaimer_ignoresEmbeddedText_sendsDifferentReply_andNeverLoops() {
         var fakeTime = 10_000L
         val engine = Mode2AutoPermissionEngine { fakeTime }
-        val lines = listOf("Phase 1 complete.", "NEXT_STEP")
 
-        // While Gemini is still generating -> wait
-        val generating = engine.evaluateNextStepRelay(
+        // Embedded inside a sentence explanation -> MUST NOT trigger!
+        val embedded = engine.evaluateNextStepRelay(
             packageName = "com.google.android.apps.bard",
             isFloatingBubbleActive = true,
             nextStepEnabled = true,
-            triggerKeyword = "NEXT_STEP",
-            replyText = "NEXT_STEP",
-            responseTextLines = lines,
+            triggerKeyword = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_TRIGGER,
+            replyText = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_REPLY,
+            responseTextLines = listOf(
+                "उदाहरण के लिए आप '${Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_TRIGGER}' लिख सकते हैं।",
+                "Gemini एक एआई है और इससे ग़लतियाँ हो सकती हैं।",
+                "आगे क्या ..."
+            ),
+            isGeminiGenerating = false,
+            inputNode = editBox(),
+            sendButtonNode = btn("send", "Send", 2020)
+        )
+        assertEquals(NextStepActionType.NO_OP, embedded.action)
+
+        // Authentic standalone trigger line right above Gemini disclaimer
+        val realLines = listOf(
+            "फेज़ 1 का काम पूरा हो गया।",
+            Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_TRIGGER,
+            "Gemini एक एआई है और इससे ग़लतियाँ हो सकती हैं।",
+            "आगे क्या ..."
+        )
+
+        // Still generating -> wait
+        val gen = engine.evaluateNextStepRelay(
+            packageName = "com.google.android.apps.bard",
+            isFloatingBubbleActive = true,
+            nextStepEnabled = true,
+            triggerKeyword = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_TRIGGER,
+            replyText = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_REPLY,
+            responseTextLines = realLines,
             isGeminiGenerating = true,
             inputNode = editBox(),
             sendButtonNode = btn("send", "Send", 2020)
         )
-        assertEquals(NextStepActionType.WAITING_GENERATION, generating.action)
+        assertEquals(NextStepActionType.WAITING_GENERATION, gen.action)
 
-        // Generation finished -> send NEXT_STEP!
+        // Done generating -> sends DIFFERENT reply text ("अगला स्टेप शुरू करो")
         val firstSend = engine.evaluateNextStepRelay(
             packageName = "com.google.android.apps.bard",
             isFloatingBubbleActive = true,
             nextStepEnabled = true,
-            triggerKeyword = "NEXT_STEP",
-            replyText = "NEXT_STEP",
-            responseTextLines = lines,
+            triggerKeyword = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_TRIGGER,
+            replyText = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_REPLY,
+            responseTextLines = realLines,
             isGeminiGenerating = false,
             inputNode = editBox(),
             sendButtonNode = btn("send", "Send", 2020)
         )
         assertEquals(NextStepActionType.SEND_NEXT_STEP_PROMPT, firstSend.action)
-        assertEquals("NEXT_STEP", firstSend.replyText)
+        assertEquals(Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_REPLY, firstSend.replyText)
 
-        // 5s later -> cooldown active
-        fakeTime = 15_000L
-        val duringCooldown = engine.evaluateNextStepRelay(
+        // 30s later, even after our own sent bubble ("अगला स्टेप शुरू करो") appears below -> NEVER loops!
+        fakeTime = 40_000L
+        val afterReplySent = engine.evaluateNextStepRelay(
             packageName = "com.google.android.apps.bard",
             isFloatingBubbleActive = true,
             nextStepEnabled = true,
-            triggerKeyword = "NEXT_STEP",
-            replyText = "NEXT_STEP",
+            triggerKeyword = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_TRIGGER,
+            replyText = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_REPLY,
+            responseTextLines = realLines + Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_REPLY,
+            isGeminiGenerating = false,
+            inputNode = editBox(),
+            sendButtonNode = btn("send", "Send", 2020)
+        )
+        assertEquals(NextStepActionType.ALREADY_HANDLED, afterReplySent.action)
+
+        // Brand-new response for Phase 2 -> triggers cleanly again!
+        fakeTime = 45_000L
+        val phase2 = engine.evaluateNextStepRelay(
+            packageName = "com.google.android.apps.bard",
+            isFloatingBubbleActive = true,
+            nextStepEnabled = true,
+            triggerKeyword = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_TRIGGER,
+            replyText = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_REPLY,
+            responseTextLines = listOf(
+                "फेज़ 2 का काम पूरा हो गया।",
+                Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_TRIGGER,
+                "Gemini एक एआई है और इससे ग़लतियाँ हो सकती हैं।"
+            ),
+            isGeminiGenerating = false,
+            inputNode = editBox(),
+            sendButtonNode = btn("send", "Send", 2020)
+        )
+        assertEquals(NextStepActionType.SEND_NEXT_STEP_PROMPT, phase2.action)
+    }
+
+    @Test
+    fun autoLockTrigger_takesPriorityAndFiresOnce() {
+        var fakeTime = 10_000L
+        val engine = Mode2AutoPermissionEngine { fakeTime }
+        val lines = listOf(
+            "सभी काम सत्यापित हो गए हैं।",
+            Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_TRIGGER,
+            Mode2AutoPermissionEngine.DEFAULT_LOCK_TRIGGER,
+            "Gemini एक एआई है और इससे ग़लतियाँ हो सकती हैं।"
+        )
+
+        val lock1 = engine.evaluateNextStepRelay(
+            packageName = "com.google.android.apps.bard",
+            isFloatingBubbleActive = true,
+            nextStepEnabled = true,
+            triggerKeyword = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_TRIGGER,
+            replyText = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_REPLY,
             responseTextLines = lines,
             isGeminiGenerating = false,
             inputNode = editBox(),
-            sendButtonNode = btn("send", "Send", 2020)
+            autoLockEnabled = true,
+            lockTriggerKeyword = Mode2AutoPermissionEngine.DEFAULT_LOCK_TRIGGER
         )
-        assertEquals(NextStepActionType.COOLDOWN_ACTIVE, duringCooldown.action)
+        assertEquals(NextStepActionType.LOCK_PHONE_AND_STOP, lock1.action)
 
-        // 20s later with SAME response still on screen -> already handled (never double-sends!)
-        fakeTime = 30_000L
-        val duplicate = engine.evaluateNextStepRelay(
+        // 45s later with same screen -> ALREADY_HANDLED (never loops!)
+        fakeTime = 55_000L
+        val lock2 = engine.evaluateNextStepRelay(
             packageName = "com.google.android.apps.bard",
             isFloatingBubbleActive = true,
             nextStepEnabled = true,
-            triggerKeyword = "NEXT_STEP",
-            replyText = "NEXT_STEP",
+            triggerKeyword = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_TRIGGER,
+            replyText = Mode2AutoPermissionEngine.DEFAULT_NEXT_STEP_REPLY,
             responseTextLines = lines,
             isGeminiGenerating = false,
             inputNode = editBox(),
-            sendButtonNode = btn("send", "Send", 2020)
+            autoLockEnabled = true,
+            lockTriggerKeyword = Mode2AutoPermissionEngine.DEFAULT_LOCK_TRIGGER
         )
-        assertEquals(NextStepActionType.ALREADY_HANDLED, duplicate.action)
-
-        // New response with new NEXT_STEP -> sends again!
-        fakeTime = 32_000L
-        val nextResponse = engine.evaluateNextStepRelay(
-            packageName = "com.google.android.apps.bard",
-            isFloatingBubbleActive = true,
-            nextStepEnabled = true,
-            triggerKeyword = "NEXT_STEP",
-            replyText = "NEXT_STEP",
-            responseTextLines = listOf("Phase 2 complete.", "NEXT_STEP"),
-            isGeminiGenerating = false,
-            inputNode = editBox(),
-            sendButtonNode = btn("send", "Send", 2020)
-        )
-        assertEquals(NextStepActionType.SEND_NEXT_STEP_PROMPT, nextResponse.action)
+        assertEquals(NextStepActionType.ALREADY_HANDLED, lock2.action)
     }
 
     @Test
