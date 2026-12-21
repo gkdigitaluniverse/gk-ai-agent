@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,7 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -43,32 +44,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.gkhackter.aiagent.agent.AgentFeedItem
 import com.gkhackter.aiagent.agent.FeedItemType
+import com.gkhackter.aiagent.agent.JarvisVisualState
 import com.gkhackter.aiagent.agent.LiveConnectionState
 import com.gkhackter.aiagent.ui.MainViewModel
 import com.gkhackter.aiagent.ui.components.AnimatedOrb
-import com.gkhackter.aiagent.ui.theme.AmoledBlack
-import com.gkhackter.aiagent.ui.theme.GlassBorder
-import com.gkhackter.aiagent.ui.theme.GlassBorderCyan
-import com.gkhackter.aiagent.ui.theme.GlassCard
-import com.gkhackter.aiagent.ui.theme.GlassSurface
-import com.gkhackter.aiagent.ui.theme.JarvisCrimson
-import com.gkhackter.aiagent.ui.theme.JarvisCyan
-import com.gkhackter.aiagent.ui.theme.JarvisEmerald
-import com.gkhackter.aiagent.ui.theme.JarvisGold
-import com.gkhackter.aiagent.ui.theme.JarvisPurple
-import com.gkhackter.aiagent.ui.theme.TextMuted
-import com.gkhackter.aiagent.ui.theme.TextPrimary
-import com.gkhackter.aiagent.ui.theme.TextSecondary
+import com.gkhackter.aiagent.ui.components.GkChip
+import com.gkhackter.aiagent.ui.components.GkStatusPill
+import com.gkhackter.aiagent.ui.components.GkStatusTone
+import com.gkhackter.aiagent.ui.theme.GkDesignTokens
 
 /**
- * GK v5.0 Step 5 — Pure AMOLED Dark + Glass Live Companion Home Screen.
+ * PHASE 1 — STEP 8: Bespoke Industrial Slate + Signal Emerald Home Screen.
+ *
+ * Replaces all legacy neon/glass styling with MaterialTheme.colorScheme, MaterialTheme.typography,
+ * GkDesignTokens, GkStatusPill, and GkChip while keeping 100% of v5.0.3 frozen callbacks and
+ * instrumented test labels intact.
  */
 @Composable
 fun HomeScreen(
@@ -87,9 +83,56 @@ fun HomeScreen(
     val feed by viewModel.feed.collectAsState()
     val checkpointSummary by viewModel.activeCheckpointSummary.collectAsState()
 
+    val isLive = connectionState != LiveConnectionState.DISCONNECTED &&
+        connectionState != LiveConnectionState.ERROR
+
+    HomeScreenContent(
+        isLive = isLive,
+        visualState = visualState,
+        statusText = statusText,
+        activeGear = activeGear,
+        activeModel = activeModel,
+        micMuted = micMuted,
+        liveScreenActive = liveScreenActive,
+        bubbleActive = bubbleActive,
+        amplitude = amplitude,
+        feed = feed,
+        checkpointSummary = checkpointSummary,
+        onOrbClick = {
+            if (isLive) viewModel.toggleMicMute() else viewModel.startManualLiveSession("")
+        },
+        onPrimaryLiveToggle = {
+            if (isLive) viewModel.stopAgentCompletely() else viewModel.startManualLiveSession("")
+        },
+        onToggleMicMute = { viewModel.toggleMicMute() },
+        onToggleWatchdogBubble = { viewModel.toggleWatchdogBubble() },
+        onToggleLiveScreen1Fps = onToggleLiveScreen1Fps,
+        onSendCommand = { viewModel.sendLiveTextCommand(it) }
+    )
+}
+
+@Composable
+internal fun HomeScreenContent(
+    isLive: Boolean,
+    visualState: JarvisVisualState,
+    statusText: String,
+    activeGear: String,
+    activeModel: String,
+    micMuted: Boolean,
+    liveScreenActive: Boolean,
+    bubbleActive: Boolean,
+    amplitude: Float,
+    feed: List<AgentFeedItem>,
+    checkpointSummary: String,
+    onOrbClick: () -> Unit,
+    onPrimaryLiveToggle: () -> Unit,
+    onToggleMicMute: () -> Unit,
+    onToggleWatchdogBubble: () -> Unit,
+    onToggleLiveScreen1Fps: () -> Unit,
+    onSendCommand: (String) -> Unit
+) {
     var inputText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
-    val isLive = connectionState != LiveConnectionState.DISCONNECTED && connectionState != LiveConnectionState.ERROR
 
     LaunchedEffect(feed.size) {
         if (feed.isNotEmpty()) {
@@ -100,247 +143,237 @@ fun HomeScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(AmoledBlack)
-            .padding(horizontal = 14.dp)
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = GkDesignTokens.Spacing.ScreenHorizontal)
     ) {
-        // Active Gear + Model Glass Pill
+        // 1. Telemetry Header Card (Gear + Active Model + Semantic Status Pill)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 6.dp),
-            shape = RoundedCornerShape(16.dp),
-            color = GlassSurface,
-            border = BorderStroke(1.dp, if (isLive) GlassBorderCyan else GlassBorder)
+                .padding(top = GkDesignTokens.Spacing.Xs),
+            shape = RoundedCornerShape(GkDesignTokens.Radii.Card),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (isLive) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.outline
+                }
+            )
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = GkDesignTokens.Spacing.Md, vertical = GkDesignTokens.Spacing.Sm),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = GkDesignTokens.Spacing.Xs),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Text(
-                        text = activeGear,
-                        color = JarvisCyan,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        text = activeGear.ifBlank { "GK AI OS" },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = activeModel.ifBlank { "3-Gear Router तैयार" },
-                        color = TextMuted,
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = if (isLive) JarvisEmerald.copy(alpha = 0.16f) else GlassCard
-                ) {
-                    Text(
-                        text = if (isLive) "LIVE" else "IDLE",
-                        color = if (isLive) JarvisEmerald else TextMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
+                GkStatusPill(
+                    label = if (isLive) "LIVE" else "IDLE",
+                    tone = if (isLive) GkStatusTone.ACTIVE else GkStatusTone.IDLE
+                )
             }
         }
 
-        // 3D-Depth Animated Orb Hero
+        // 2. Compact Companion Console (Orb + Live Status + Controls Strip)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 10.dp),
+                .padding(vertical = GkDesignTokens.Spacing.Sm),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             AnimatedOrb(
                 visualState = visualState,
                 amplitude = amplitude,
                 isLiveActive = isLive,
-                size = 148.dp,
-                onClick = {
-                    if (isLive) viewModel.toggleMicMute() else viewModel.startManualLiveSession("")
-                }
+                size = 128.dp,
+                onClick = onOrbClick
             )
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(GkDesignTokens.Spacing.Xs))
             Text(
                 text = statusText.ifBlank { "GK v5.0 तैयार • बोलें या टाइप करें" },
-                color = TextSecondary,
-                fontSize = 13.sp,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             if (checkpointSummary.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = checkpointSummary,
-                    color = JarvisGold,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                Spacer(modifier = Modifier.height(GkDesignTokens.Spacing.Xxs))
+                GkStatusPill(
+                    label = checkpointSummary,
+                    tone = GkStatusTone.WARNING
                 )
             }
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(GkDesignTokens.Spacing.Sm))
 
-            // Primary Controls Row: Live Start/Stop + Mute + 1 FPS Screen Stream
+            // Primary Controls Row (>=48dp accessible height on primary CTA)
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(GkDesignTokens.Spacing.Xs),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Button(
-                    onClick = {
-                        if (isLive) viewModel.stopAgentCompletely() else viewModel.startManualLiveSession("")
-                    },
-                    shape = RoundedCornerShape(50),
+                    onClick = onPrimaryLiveToggle,
+                    modifier = Modifier.defaultMinSize(minHeight = GkDesignTokens.Spacing.MinTouchTarget),
+                    shape = RoundedCornerShape(GkDesignTokens.Radii.Pill),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isLive) JarvisCrimson else JarvisCyan,
-                        contentColor = if (isLive) TextPrimary else AmoledBlack
+                        containerColor = if (isLive) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        contentColor = if (isLive) {
+                            MaterialTheme.colorScheme.onError
+                        } else {
+                            MaterialTheme.colorScheme.onPrimary
+                        }
                     ),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                    contentPadding = PaddingValues(horizontal = GkDesignTokens.Spacing.Md, vertical = 10.dp)
                 ) {
                     Icon(
                         imageVector = if (isLive) Icons.Default.Stop else Icons.Default.Mic,
                         contentDescription = null,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (isLive) "रोकें" else "लाइव शुरू", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(
+                        text = if (isLive) "रोकें" else "लाइव शुरू",
+                        style = MaterialTheme.typography.labelLarge
+                    )
                 }
 
                 if (isLive) {
-                    OutlinedButton(
-                        onClick = { viewModel.toggleMicMute() },
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, GlassBorder),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (micMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                            contentDescription = "Mute",
-                            tint = if (micMuted) JarvisCrimson else JarvisCyan,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = { viewModel.toggleWatchdogBubble() },
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, if (bubbleActive) JarvisGold else GlassBorder),
-                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = if (bubbleActive) "⚡ घेरा ON" else "⚡ वॉचडॉग",
-                        color = if (bubbleActive) JarvisGold else TextSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                    GkChip(
+                        label = if (micMuted) "म्यूट" else "माइक",
+                        selected = !micMuted,
+                        onClick = onToggleMicMute,
+                        leadingIcon = if (micMuted) Icons.Default.MicOff else Icons.Default.Mic
                     )
                 }
 
-                OutlinedButton(
+                GkChip(
+                    label = if (bubbleActive) "⚡ घेरा ON" else "⚡ वॉचडॉग",
+                    selected = bubbleActive,
+                    onClick = onToggleWatchdogBubble
+                )
+
+                GkChip(
+                    label = "1 FPS",
+                    selected = liveScreenActive,
                     onClick = onToggleLiveScreen1Fps,
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, if (liveScreenActive) JarvisEmerald else GlassBorder),
-                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Cast,
-                        contentDescription = "1 FPS Screen",
-                        tint = if (liveScreenActive) JarvisEmerald else TextSecondary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = if (liveScreenActive) "1 FPS" else "1 FPS",
-                        color = if (liveScreenActive) JarvisEmerald else TextSecondary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+                    leadingIcon = Icons.Default.Cast
+                )
             }
         }
 
-        // Live Conversation & Action Feed
+        // 3. Live Conversation & Action Feed
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(vertical = 6.dp)
+            verticalArrangement = Arrangement.spacedBy(GkDesignTokens.Spacing.Xs),
+            contentPadding = PaddingValues(vertical = GkDesignTokens.Spacing.Xs)
         ) {
             if (feed.isEmpty()) {
                 item {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = GlassSurface,
-                        border = BorderStroke(1.dp, GlassBorder)
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Text("GK AI Agent v5.0", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                "3-Gear Router, 0-API Micro-Agent Scripts, Set-of-Mark Clicker और 1 FPS Live Screen तैयार है। \"जय श्री राम\" बोलें या नीचे कमांड लिखें।",
-                                color = TextMuted,
-                                fontSize = 12.5.sp
-                            )
-                        }
-                    }
+                    WelcomeStatusCard()
                 }
             } else {
                 items(feed, key = { it.id }) { item ->
-                    FeedGlassBubble(item)
+                    GkFeedCard(item = item)
                 }
             }
         }
 
-        // Sleek Glass Command Input Bar
+        // 4. Precision Command Composer Bar
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 6.dp, bottom = 10.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = GlassSurface,
-            border = BorderStroke(1.dp, GlassBorder)
+                .padding(top = GkDesignTokens.Spacing.Xs, bottom = GkDesignTokens.Spacing.Sm),
+            shape = RoundedCornerShape(GkDesignTokens.Radii.Sheet),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .padding(horizontal = GkDesignTokens.Spacing.Sm, vertical = GkDesignTokens.Spacing.Xxs),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
-                    placeholder = { Text("GK को कोई भी कार्य दें...", color = TextMuted, fontSize = 13.5.sp) },
+                    placeholder = {
+                        Text(
+                            text = "GK को कोई भी कार्य दें...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
                     modifier = Modifier.weight(1f),
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = Color.Transparent,
                         unfocusedBorderColor = Color.Transparent,
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        cursorColor = MaterialTheme.colorScheme.primary
                     )
                 )
+                val canSend = inputText.isNotBlank()
                 IconButton(
                     onClick = {
                         val cmd = inputText.trim()
                         if (cmd.isNotEmpty()) {
-                            viewModel.sendLiveTextCommand(cmd)
+                            onSendCommand(cmd)
                             inputText = ""
                         }
                     },
                     modifier = Modifier
-                        .size(40.dp)
-                        .background(JarvisCyan, CircleShape)
+                        .size(GkDesignTokens.Spacing.MinTouchTarget)
+                        .clip(CircleShape)
+                        .background(
+                            if (canSend) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            }
+                        )
                 ) {
                     Icon(
                         imageVector = Icons.Default.Send,
-                        contentDescription = "Send",
-                        tint = AmoledBlack,
-                        modifier = Modifier.size(18.dp)
+                        contentDescription = "कमांड भेजें",
+                        tint = if (canSend) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
@@ -349,45 +382,106 @@ fun HomeScreen(
 }
 
 @Composable
-private fun FeedGlassBubble(item: AgentFeedItem) {
-    val isUser = item.type == FeedItemType.USER_TEXT || item.type == FeedItemType.USER_VOICE
-    val bgColor = when (item.type) {
-        FeedItemType.USER_TEXT, FeedItemType.USER_VOICE -> Color(0xFF0E293B)
-        FeedItemType.AI_REPLY -> GlassCard
-        FeedItemType.ACTION_MILESTONE -> Color(0xFF17122B)
-        FeedItemType.SYSTEM_ALERT -> Color(0xFF24160A)
-    }
-    val accent = when (item.type) {
-        FeedItemType.USER_TEXT, FeedItemType.USER_VOICE -> JarvisCyan
-        FeedItemType.AI_REPLY -> JarvisEmerald
-        FeedItemType.ACTION_MILESTONE -> JarvisPurple
-        FeedItemType.SYSTEM_ALERT -> JarvisGold
-    }
+private fun WelcomeStatusCard() {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = bgColor,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f))
+        shape = RoundedCornerShape(GkDesignTokens.Radii.Card),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(GkDesignTokens.Spacing.Md),
+            horizontalArrangement = Arrangement.spacedBy(GkDesignTokens.Spacing.Sm),
+            verticalAlignment = Alignment.Top
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(GkDesignTokens.Radii.Pill))
+                    .background(MaterialTheme.colorScheme.primary)
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(GkDesignTokens.Spacing.Xxs)
             ) {
                 Text(
-                    text = if (isUser) "आप" else when (item.type) {
-                        FeedItemType.AI_REPLY -> "GK v5.0"
-                        FeedItemType.ACTION_MILESTONE -> "एक्शन"
-                        else -> "सिस्टम"
-                    },
-                    color = accent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
+                    text = "GK AI Agent v5.0",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
-                Text(item.timestamp, color = TextMuted, fontSize = 10.5.sp)
+                Text(
+                    text = "3-Gear Router, 0-API Micro-Agent Scripts, Set-of-Mark Clicker और 1 FPS Live Screen तैयार है। \"जय श्री राम\" बोलें या नीचे कमांड लिखें।",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-            Spacer(modifier = Modifier.height(3.dp))
-            Text(item.text, color = TextPrimary, fontSize = 13.5.sp)
+        }
+    }
+}
+
+@Composable
+private fun GkFeedCard(item: AgentFeedItem) {
+    val isUser = item.type == FeedItemType.USER_TEXT || item.type == FeedItemType.USER_VOICE
+    val containerColor = when (item.type) {
+        FeedItemType.USER_TEXT, FeedItemType.USER_VOICE -> MaterialTheme.colorScheme.primaryContainer
+        FeedItemType.AI_REPLY -> MaterialTheme.colorScheme.surface
+        FeedItemType.ACTION_MILESTONE -> MaterialTheme.colorScheme.surfaceVariant
+        FeedItemType.SYSTEM_ALERT -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val contentColor = when (item.type) {
+        FeedItemType.USER_TEXT, FeedItemType.USER_VOICE -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val accentColor = when (item.type) {
+        FeedItemType.USER_TEXT, FeedItemType.USER_VOICE -> MaterialTheme.colorScheme.primary
+        FeedItemType.AI_REPLY -> GkDesignTokens.Colors.SignalEmeraldLight
+        FeedItemType.ACTION_MILESTONE -> GkDesignTokens.Colors.StatusInfo
+        FeedItemType.SYSTEM_ALERT -> GkDesignTokens.Colors.StatusWarning
+    }
+    val senderLabel = when {
+        isUser -> "आप"
+        item.type == FeedItemType.AI_REPLY -> "GK v5.0"
+        item.type == FeedItemType.ACTION_MILESTONE -> "एक्शन"
+        else -> "सिस्टम"
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(GkDesignTokens.Radii.Card),
+        color = containerColor,
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(
+                horizontal = GkDesignTokens.Spacing.Md,
+                vertical = GkDesignTokens.Spacing.Sm
+            ),
+            verticalArrangement = Arrangement.spacedBy(GkDesignTokens.Spacing.Xxs)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = senderLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = accentColor
+                )
+                Text(
+                    text = item.timestamp,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = item.text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = contentColor
+            )
         }
     }
 }

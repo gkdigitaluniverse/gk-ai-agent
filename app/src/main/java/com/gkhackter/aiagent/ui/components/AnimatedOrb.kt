@@ -24,34 +24,32 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.gkhackter.aiagent.agent.JarvisVisualState
-import com.gkhackter.aiagent.ui.theme.JarvisBlue
-import com.gkhackter.aiagent.ui.theme.JarvisCrimson
-import com.gkhackter.aiagent.ui.theme.JarvisCyan
-import com.gkhackter.aiagent.ui.theme.JarvisEmerald
-import com.gkhackter.aiagent.ui.theme.JarvisGold
-import com.gkhackter.aiagent.ui.theme.JarvisPurple
-import com.gkhackter.aiagent.ui.theme.JarvisSlate
+import com.gkhackter.aiagent.ui.theme.GkDesignTokens
 
 /**
- * GK v5.0 Step 5 — 3D-Depth Smooth Animated Orb:
- * Multi-layered radial lighting, rotating orbital arcs, specular rim highlight,
- * and state-reactive breathing synced to voice amplitude.
+ * PHASE 1 — STEP 8: Precision Hardware-Grade Animated Companion Orb.
+ *
+ * Uses UI/UX Pro Max Industrial Slate + Signal Emerald tokens (zero neon purple/cyan slop),
+ * calibrated state-reactive breathing synced to voice amplitude, and concentric orbital rings.
  */
 @Composable
 fun AnimatedOrb(
     visualState: JarvisVisualState,
     amplitude: Float,
     isLiveActive: Boolean,
-    size: Dp = 156.dp,
+    size: Dp = 132.dp,
     onClick: () -> Unit
 ) {
-    val transition = rememberInfiniteTransition(label = "gk_v5_orb")
+    val transition = rememberInfiniteTransition(label = "gk_os_orb")
     val pulse by transition.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.06f,
+        initialValue = 0.95f,
+        targetValue = 1.05f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = if (isLiveActive) 1350 else 2600, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
@@ -62,29 +60,41 @@ fun AnimatedOrb(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (visualState == JarvisVisualState.THINKING_ACTING) 2200 else 5800, easing = LinearEasing),
+            animation = tween(
+                durationMillis = if (visualState == JarvisVisualState.THINKING_ACTING) 2200 else 6400,
+                easing = LinearEasing
+            ),
             repeatMode = RepeatMode.Restart
         ),
         label = "orb_rotate"
     )
 
     val (primaryColor, secondaryColor) = when (visualState) {
-        JarvisVisualState.CONNECTED_LISTENING -> JarvisCyan to JarvisBlue
-        JarvisVisualState.THINKING_ACTING -> JarvisPurple to JarvisGold
-        JarvisVisualState.SPEAKING -> JarvisEmerald to JarvisCyan
-        JarvisVisualState.TAMPER_ALERT -> JarvisCrimson to JarvisGold
-        JarvisVisualState.PAUSED_MUTED -> JarvisSlate to Color(0xFF334155)
+        JarvisVisualState.CONNECTED_LISTENING ->
+            GkDesignTokens.Colors.SignalEmeraldLight to GkDesignTokens.Colors.SignalEmerald
+        JarvisVisualState.THINKING_ACTING ->
+            GkDesignTokens.Colors.StatusInfo to GkDesignTokens.Colors.SignalEmerald
+        JarvisVisualState.SPEAKING ->
+            GkDesignTokens.Colors.SignalEmeraldLight to GkDesignTokens.Colors.StatusInfo
+        JarvisVisualState.TAMPER_ALERT ->
+            GkDesignTokens.Colors.StatusDangerLight to GkDesignTokens.Colors.StatusWarning
+        JarvisVisualState.PAUSED_MUTED ->
+            GkDesignTokens.Colors.SlateSecondary to GkDesignTokens.Colors.SlatePrimary
     }
 
-    val ampBoost = 1f + (amplitude.coerceIn(0f, 1f) * 0.14f)
+    val ampBoost = 1f + (amplitude.coerceIn(0f, 1f) * 0.12f)
     val scale = pulse * ampBoost
 
     Box(
         modifier = Modifier
             .size(size)
+            .semantics {
+                contentDescription = if (isLiveActive) "माइक म्यूट या अनम्यूट करें" else "लाइव सत्र शुरू करें"
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
+                role = Role.Button,
                 onClick = onClick
             ),
         contentAlignment = Alignment.Center
@@ -93,39 +103,39 @@ fun AnimatedOrb(
             val cx = this.size.width / 2f
             val cy = this.size.height / 2f
             val center = Offset(cx, cy)
-            val baseR = (this.size.minDimension / 2f) * 0.62f * scale
+            val baseR = (this.size.minDimension / 2f) * 0.58f * scale
 
-            // 1. Ambient outer halo
+            // 1. Subtle calibrated ambient halo
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        primaryColor.copy(alpha = if (isLiveActive) 0.42f else 0.18f),
-                        secondaryColor.copy(alpha = 0.10f),
+                        primaryColor.copy(alpha = if (isLiveActive) 0.34f else 0.14f),
+                        secondaryColor.copy(alpha = 0.08f),
                         Color.Transparent
                     ),
                     center = center,
-                    radius = baseR * 1.65f
+                    radius = baseR * 1.62f
                 ),
-                radius = baseR * 1.65f,
+                radius = baseR * 1.62f,
                 center = center
             )
 
-            // 2. Rotating dual 3D orbital rings
+            // 2. Precision concentric telemetry arcs
             rotate(degrees = orbitAngle, pivot = center) {
                 val ringR = baseR * 1.18f
                 drawArc(
-                    color = primaryColor.copy(alpha = 0.72f),
+                    color = primaryColor.copy(alpha = 0.78f),
                     startAngle = 0f,
-                    sweepAngle = 115f,
+                    sweepAngle = 110f,
                     useCenter = false,
                     topLeft = Offset(cx - ringR, cy - ringR),
                     size = Size(ringR * 2f, ringR * 2f),
                     style = Stroke(width = 3.5f, cap = StrokeCap.Round)
                 )
                 drawArc(
-                    color = secondaryColor.copy(alpha = 0.55f),
+                    color = secondaryColor.copy(alpha = 0.52f),
                     startAngle = 180f,
-                    sweepAngle = 95f,
+                    sweepAngle = 88f,
                     useCenter = false,
                     topLeft = Offset(cx - ringR, cy - ringR),
                     size = Size(ringR * 2f, ringR * 2f),
@@ -133,35 +143,35 @@ fun AnimatedOrb(
                 )
             }
 
-            // 3. 3D-shaded core sphere (offset light source for realistic spherical depth)
-            val lightCenter = Offset(cx - baseR * 0.30f, cy - baseR * 0.32f)
+            // 3. Hardware-grade shaded core sphere
+            val lightCenter = Offset(cx - baseR * 0.28f, cy - baseR * 0.30f)
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.92f),
-                        primaryColor.copy(alpha = 0.95f),
-                        secondaryColor.copy(alpha = 0.92f),
-                        Color(0xFF04070F)
+                        Color.White.copy(alpha = 0.88f),
+                        primaryColor.copy(alpha = 0.96f),
+                        secondaryColor.copy(alpha = 0.94f),
+                        GkDesignTokens.Colors.DarkBackground
                     ),
                     center = lightCenter,
-                    radius = baseR * 1.45f
+                    radius = baseR * 1.48f
                 ),
                 radius = baseR,
                 center = center
             )
 
-            // 4. Crisp top-left glass specular highlight
+            // 4. Crisp specular highlight
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.58f),
+                        Color.White.copy(alpha = 0.50f),
                         Color.Transparent
                     ),
-                    center = Offset(cx - baseR * 0.34f, cy - baseR * 0.36f),
-                    radius = baseR * 0.42f
+                    center = Offset(cx - baseR * 0.32f, cy - baseR * 0.34f),
+                    radius = baseR * 0.38f
                 ),
-                radius = baseR * 0.42f,
-                center = Offset(cx - baseR * 0.34f, cy - baseR * 0.36f)
+                radius = baseR * 0.38f,
+                center = Offset(cx - baseR * 0.32f, cy - baseR * 0.34f)
             )
         }
     }
