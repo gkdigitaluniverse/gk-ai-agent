@@ -1,0 +1,32 @@
+# Tier 0 Static Analysis Security & Correctness Rules (GK AI Agent — Phase 0 Step 2)
+# Enforces hard security & bug invariants without modifying frozen v5.0.3 code style.
+
+build:
+  maxIssues: 0
+
+config:
+  validation: true
+  warningsAsErrors: false
+
+potential-bugs:
+  active: true
+  DuplicateCaseInWhenExpression:
+    active: true
+  UnreachableCode:
+    active: true
+  InvalidRange:
+    active: true
+  IteratorHasNextCallsNextMethod:
+    active: true
+  UselessPostfixExpression:
+    active: true
+
+style:
+  active: true
+  ForbiddenMethodCall:
+    active: true
+    methods:
+      - reason: "Security Policy (OWASP MASTG): Use WebViewCompat.addWebMessageListener instead of addJavascriptInterface."
+        value: "android.webkit.WebView.addJavascriptInterface"
+      - reason: "Security Policy (OWASP MASTG): Never bypass TLS certificate validation with SslErrorHandler.proceed()."
+        value: "android.webkit.SslErrorHandler.proceed"

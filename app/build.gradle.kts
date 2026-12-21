@@ -5,6 +5,20 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
+    id("io.gitlab.arturbosch.detekt")
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+    arg("room.incremental", "true")
+    arg("room.generateKotlin", "true")
+}
+
+detekt {
+    buildUponDefaultConfig = false
+    allRules = false
+    config.setFrom(rootProject.files("config/detekt/detekt.yml"))
+    source.setFrom(files("src/main/java"))
 }
 
 val keystorePropsFile = rootProject.file("keystore.properties")
@@ -78,6 +92,20 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = false
+        warningsAsErrors = false
+        error += setOf(
+            "AddJavascriptInterface",
+            "WebViewClientOnReceivedSslError",
+            "TrustAllX509TrustManager",
+            "BadHostnameVerifier",
+            "SetWorldReadable",
+            "SetWorldWritable"
+        )
     }
 
     testOptions {

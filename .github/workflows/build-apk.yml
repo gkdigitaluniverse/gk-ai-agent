@@ -54,6 +54,15 @@ jobs:
               -dname "CN=GK AI Agent, OU=OpenSource, O=GKHackter, L=Bhuj, ST=Gujarat, C=IN"
           fi
 
+      - name: Tier 0 Static Analysis (Detekt + Android Lint Security Gate)
+        run: |
+          set -o pipefail
+          if grep -rnE "addJavascriptInterface\(|SslErrorHandler.*\.proceed\(" app/src/main/; then
+            echo "::error::Forbidden security API detected in app/src/main/"
+            exit 1
+          fi
+          ./gradlew detekt lintDebug --stacktrace
+
       - name: Run Unit, Robolectric & Jetpack Compose UI Tests
         run: |
           set -o pipefail
@@ -96,7 +105,7 @@ jobs:
             GK-AI-Agent-release-signed.apk \
             GK-AI-Agent-debug.apk \
             --title "GK AI Agent $TAG_NAME" \
-            --notes "Automated verified build of GK AI Agent v5.0.1 (Kotlin + Jetpack Compose + Material 3). Includes strict Active-Bubble Watchdog + built-in 0-API Auto Next Step Relay, Setup ON_RESUME refresh, and Virtual Phone Emulator CI verification."
+            --notes "Automated verified build of GK AI Agent (Kotlin + Jetpack Compose + Material 3). Verified with Tier 0 Static Analysis (Detekt + Lint), FrozenCoreContractTest, Robolectric/Compose UI tests, and Virtual Phone Emulator CI."
 
   virtual-phone-emulator-test:
     runs-on: ubuntu-latest
