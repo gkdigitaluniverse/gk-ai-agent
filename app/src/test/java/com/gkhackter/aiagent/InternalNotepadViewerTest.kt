@@ -1,11 +1,13 @@
 package com.gkhackter.aiagent
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
 import com.gkhackter.aiagent.core.database.OsNotepadDocEntity
 import com.gkhackter.aiagent.modules.notepad.MarkdownBlock
 import com.gkhackter.aiagent.modules.notepad.MarkdownHighlightParser
@@ -89,11 +91,14 @@ class InternalNotepadViewerTest {
         }
 
         composeRule.onNodeWithText("Isolated • Local Only").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("notepad_search_input").performTextReplacement("Step 18")
+        assertEquals("Step 18", latestQuery)
+
+        composeRule.onNodeWithTag("notepad_docs_list")
+            .performScrollToNode(hasTestTag("notepad_markdown_viewer"))
         composeRule.onNodeWithTag("notepad_markdown_viewer").assertIsDisplayed()
         composeRule.onNodeWithText("val ok = true").assertIsDisplayed()
-
-        composeRule.onNodeWithTag("notepad_search_input").performTextInput(" 18")
-        assertTrue(latestQuery.contains("18"))
 
         composeRule.onNodeWithTag("notepad_export_button").performClick()
         assertEquals("run-log", exportedKey)
