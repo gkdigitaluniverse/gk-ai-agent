@@ -17,9 +17,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MissionStepEntity::class,
         SessionSummaryEntity::class,
         ChatSessionEntity::class,
-        ChatMessageEntity::class
+        ChatMessageEntity::class,
+        AutomationScriptEntity::class,
+        TaskCheckpointEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AgentDatabase : RoomDatabase() {
@@ -127,13 +129,54 @@ abstract class AgentDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `automation_scripts` (
+                        `scriptId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `triggerType` TEXT NOT NULL,
+                        `triggerValue` TEXT NOT NULL,
+                        `targetPackage` TEXT NOT NULL,
+                        `stepsJson` TEXT NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `runCount` INTEGER NOT NULL,
+                        `selfHealCount` INTEGER NOT NULL,
+                        `lastRunEpochMs` INTEGER NOT NULL,
+                        `lastResult` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `task_checkpoints` (
+                        `checkpointId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `taskId` INTEGER NOT NULL,
+                        `goal` TEXT NOT NULL,
+                        `completedStepsJson` TEXT NOT NULL,
+                        `collectedDataJson` TEXT NOT NULL,
+                        `nextStep` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `iterationCount` INTEGER NOT NULL,
+                        `verifyAttempts` INTEGER NOT NULL,
+                        `lastVerifyReason` TEXT NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AgentDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AgentDatabase::class.java,
                     "gk_ai_agent_db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

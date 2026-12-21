@@ -236,7 +236,13 @@ class AgentAccessibilityService : AccessibilityService() {
     fun openUrlDirectly(rawUrl: String): Pair<Boolean, String> {
         return try {
             markAgentActionWindow(2_500L)
-            val normalized = com.gkhackter.aiagent.agent.SmartUrlResolver.resolve(rawUrl)
+            val trimmedUrl = rawUrl.trim()
+            val normalized = when {
+                trimmedUrl.isEmpty() -> ""
+                trimmedUrl.startsWith("http://", true) || trimmedUrl.startsWith("https://", true) -> trimmedUrl
+                trimmedUrl.contains(".") && !trimmedUrl.contains(" ") -> "https://$trimmedUrl"
+                else -> "https://www.google.com/search?q=" + android.net.Uri.encode(trimmedUrl)
+            }
             if (normalized.isBlank()) return false to "खाली URL है।"
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -1045,5 +1051,164 @@ class AgentAccessibilityService : AccessibilityService() {
             "linkedin" to "com.linkedin.android",
             "snapchat" to "com.snapchat.android"
         )
+    }
+
+    // === GK v5.0 Step 2 & Step 3: Compact UI Map, Set-of-Mark Overlay, Universal Clipboard Paste & 0-API Local Step Runner ===
+
+    fun collectIndexedUiNodes(): Pair<String, List<com.gkhackter.aiagent.agent.IndexedUiNode>> {
+        val root = rootInActiveWindow ?: return ("unknown" to emptyList())
+        val pkg = root.packageName?.toString().orEmpty().ifBlank { "unknown" }
+        val result = mutableListOf<com.gkhackter.aiagent.agent.IndexedUiNode>()
+        var idx = 1
+        fun traverse(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 14 || result.size >= 45) return
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            val txt = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val cls = node.className?.toString()?.substringAfterLast('.') ?: "View"
+            val visible = node.isVisibleToUser && bounds.width() > 4 && bounds.height() > 4
+            if (visible && (node.isClickable || node.isEditable || txt.isNotEmpty() || desc.isNotEmpty())) {
+                result.add(
+                    com.gkhackter.aiagent.agent.IndexedUiNode(
+                        index = idx++,
+                        label = txt,
+                        contentDesc = desc,
+                        className = cls,
+                        isClickable = node.isClickable,
+                        isEditable = node.isEditable,
+                        centerX = bounds.centerX(),
+                        centerY = bounds.centerY(),
+                        left = bounds.left,
+                        top = bounds.top,
+                        right = bounds.right,
+                        bottom = bounds.bottom
+                    )
+                )
+            }
+            for (i in 0 until node.childCount) {
+                traverse(node.getChild(i), depth + 1)
+            }
+        }
+        traverse(root, 0)
+        return pkg to result
+    }
+
+    fun buildCompactUiMapV5(): String {
+        val (pkg, nodes) = collectIndexedUiNodes()
+        return com.gkhackter.aiagent.agent.SetOfMarkEngine.buildCompactUiMap(pkg, nodes)
+    }
+
+    /**
+     * Step 3: Captures screenshot and overlays red/yellow Set-of-Mark [1], [2], [3] boxes.
+     */
+    fun captureSetOfMarkJpeg(
+        nodes: List<com.gkhackter.aiagent.agent.IndexedUiNode>,
+        onResult: (ByteArray?) -> Unit
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            onResult(null)
+            return
+        }
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        try {
+                            val hw = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                            screenshot.hardwareBuffer.close()
+                            if (hw == null) {
+                                onResult(null)
+                                return
+                            }
+                            val somBmp = com.gkhackter.aiagent.agent.SetOfMarkEngine.drawSetOfMarkOverlay(hw, nodes)
+                            hw.recycle()
+                            val jpeg = com.gkhackter.aiagent.agent.SetOfMarkEngine.compressBitmapToJpeg(somBmp)
+                            somBmp.recycle()
+                            onResult(jpeg)
+                        } catch (_: Throwable) {
+                            onResult(null)
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        onResult(null)
+                    }
+                }
+            )
+        } catch (_: Throwable) {
+            onResult(null)
+        }
+    }
+
+    /**
+     * Step 3: Universal Clipboard + ACTION_PASTE + Verification (Chrome, React, WebView, Kaggle).
+     */
+    fun universalPasteAndVerify(targetIndex: Int, text: String): Boolean {
+        val (_, nodes) = collectIndexedUiNodes()
+        val node = nodes.firstOrNull { it.index == targetIndex } ?: return false
+        markAgentActionWindow(2_500L)
+        performHumanTap(node.centerX.toFloat(), node.centerY.toFloat())
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("gk_v5_paste", text))
+
+        val root = rootInActiveWindow ?: return false
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (focused != null) {
+            val pasted = focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            if (pasted) {
+                val verified = focused.text?.toString().orEmpty().contains(text.take(12), ignoreCase = true)
+                if (verified) return true
+            }
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            }
+            if (focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                return true
+            }
+        }
+        return typeTextIntoFocusedNode(text).first
+    }
+
+    /**
+     * Step 2: 0-API Local Micro-Agent single-step executor (runs at 100ms/step with 0 AI calls).
+     */
+    fun executeLocalMicroStep(step: com.gkhackter.aiagent.agent.MicroScriptStep): Boolean {
+        markAgentActionWindow(1_500L)
+        val w = resources.displayMetrics.widthPixels.coerceAtLeast(360).toFloat()
+        val h = resources.displayMetrics.heightPixels.coerceAtLeast(640).toFloat()
+        return when (step.action) {
+            "tap_text" -> {
+                if (step.targetText.isNotBlank() && tapElementByText(step.targetText).first) {
+                    true
+                } else if (step.fallbackX >= 0 && step.fallbackY >= 0) {
+                    performHumanTap(step.fallbackX.toFloat(), step.fallbackY.toFloat())
+                    true
+                } else {
+                    false
+                }
+            }
+            "tap_desc" -> {
+                step.contentDesc.isNotBlank() && tapElementByText(step.contentDesc).first
+            }
+            "type_text" -> {
+                if (step.targetText.isNotBlank()) tapElementByText(step.targetText)
+                typeTextIntoFocusedNode(step.textInput).first
+            }
+            "open_app" -> openAppByName(step.targetText).first
+            "swipe" -> {
+                when (step.targetText.ifBlank { "down" }.lowercase()) {
+                    "up" -> performCurvedSwipe(w * 0.5f, h * 0.25f, w * 0.5f, h * 0.78f)
+                    "left" -> performCurvedSwipe(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f)
+                    "right" -> performCurvedSwipe(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f)
+                    else -> performCurvedSwipe(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.25f)
+                }
+                true
+            }
+            "press_back" -> pressBackGlobal()
+            else -> false
+        }
     }
 }

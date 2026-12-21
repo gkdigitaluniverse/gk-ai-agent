@@ -26,7 +26,7 @@ import com.gkhackter.aiagent.api.GeminiLiveClient
 import com.gkhackter.aiagent.api.GeminiLiveListener
 import com.gkhackter.aiagent.api.GeminiPlannerClient
 import com.gkhackter.aiagent.api.LiveToolCall
-import com.gkhackter.aiagent.api.ModelFailoverManager
+import com.gkhackter.aiagent.api.ThreeGearModelRouter
 import com.gkhackter.aiagent.api.SessionLifecycleManager
 import com.gkhackter.aiagent.api.SupabaseRealtimeBridge
 import com.gkhackter.aiagent.controller.FullDuplexAudioEngine
@@ -112,7 +112,7 @@ class AgentForegroundService : Service() {
         super.onCreate()
         createNotificationChannels()
         val app = GkAiAgentApp.instance
-        val failover = ModelFailoverManager(app.securePrefs)
+        val failover = app.threeGearRouter
         supabaseBridge = SupabaseRealtimeBridge(app.securePrefs)
         alertSpeaker = HumanAlertSpeaker(this)
         wakeWordController = WakeWordController(
@@ -310,6 +310,12 @@ class AgentForegroundService : Service() {
                     }
                 }
             }
+            ACTION_RUN_MICRO_SCRIPT -> {
+                val scriptId = intent.getLongExtra(EXTRA_SCRIPT_ID, -1L)
+                if (scriptId > 0L) {
+                    launchMicroAgentScript(scriptId)
+                }
+            }
             ACTION_ENQUEUE_SCHEDULE -> {
                 val title = intent.getStringExtra(EXTRA_TASK_TITLE) ?: "शेड्यूल्ड कार्य"
                 val prompt = intent.getStringExtra(EXTRA_TASK_PROMPT).orEmpty()
@@ -441,7 +447,7 @@ class AgentForegroundService : Service() {
     private fun startManualLiveSession(initialText: String) {
         manualSessionJob?.cancel()
         wakeWordController?.pauseForLiveSession()
-        val failover = ModelFailoverManager(GkAiAgentApp.instance.securePrefs)
+        val failover = GkAiAgentApp.instance.threeGearRouter
         manualSessionJob = serviceScope.launch {
             acquireCpuWakeLock()
             try {
@@ -468,7 +474,7 @@ class AgentForegroundService : Service() {
         initialPrompt: String,
         isUnattendedSchedule: Boolean,
         maxDurationMinutes: Int,
-        failover: ModelFailoverManager
+        failover: ThreeGearModelRouter
     ): Pair<TaskQueueStatus, String> {
         val app = GkAiAgentApp.instance
         val keyPool = app.apiKeyPoolManager
@@ -769,10 +775,14 @@ class AgentForegroundService : Service() {
         audioEngine.start(startUnmuted = startUnmuted)
         AgentRuntimeState.setMicMuted(!startUnmuted)
 
+        ScreenCaptureService.frameListener = { jpegBytes ->
+            liveClient.sendCompressedScreenshot(jpegBytes)
+        }
+
         val lifecycleManager = SessionLifecycleManager(
             scope = serviceScope,
             prefs = app.securePrefs,
-            failover = failover,
+            router = failover,
             keyPool = keyPool,
             memoryLogger = app.memoryLogger,
             liveClient = liveClient,
@@ -910,6 +920,87 @@ class AgentForegroundService : Service() {
         val dao = app.database.agentDao()
 
         when (call.name) {
+            // === GK v5.0 Step 2: 0-API Local Micro-Agent Script Creation ===
+            "create_automation_script" -> {
+                val sName = call.args.optString("name", "GK माइक्रो स्क्रिप्ट").ifBlank { "GK माइक्रो स्क्रिप्ट" }
+                val sDesc = call.args.optString("description", "")
+                val sTrigger = call.args.optString("triggerType", "MANUAL_RUN").uppercase()
+                val sTriggerVal = call.args.optString("triggerValue", "")
+                val sPkg = call.args.optString("targetPackage", "")
+                val sSteps = call.args.optString("stepsJson", "[]")
+                val scriptEntity = com.gkhackter.aiagent.data.AutomationScriptEntity(
+                    name = sName,
+                    description = sDesc,
+                    triggerType = sTrigger,
+                    triggerValue = sTriggerVal,
+                    targetPackage = sPkg,
+                    stepsJson = sSteps,
+                    isEnabled = true
+                )
+                val newId = dao.insertAutomationScript(scriptEntity)
+                val msg = "0-API माइक्रो-एजेंट स्क्रिप्ट '$sName' सेव हो गई (#$newId)।"
+                AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, msg)
+                responseJson.put("ok", true).put("scriptId", newId).put("message", msg)
+            }
+
+            // === GK v5.0 Step 3: Text-First Batched Actions (2-5 actions per call) ===
+            "execute_batch_actions" -> {
+                val rawJson = call.args.optString("actionsJson", "[]")
+                val actions = com.gkhackter.aiagent.agent.BatchActionExecutor.parseBatchActions(rawJson)
+                val acc = AgentAccessibilityService.instance
+                if (acc == null || actions.isEmpty()) {
+                    responseJson.put("ok", false).put("error", "एक्सेसिबिलिटी उपलब्ध नहीं या बैच खाली है")
+                } else {
+                    val driver = object : com.gkhackter.aiagent.agent.BatchActionDriver {
+                        override suspend fun tapNodeByIndex(index: Int): Boolean {
+                            val (_, nodes) = acc.collectIndexedUiNodes()
+                            val n = nodes.firstOrNull { it.index == index } ?: return false
+                            acc.performHumanTap(n.centerX.toFloat(), n.centerY.toFloat())
+                            return true
+                        }
+                        override suspend fun tapCoordinates(x: Int, y: Int): Boolean {
+                            if (x < 0 || y < 0) return false
+                            acc.performHumanTap(x.toFloat(), y.toFloat())
+                            return true
+                        }
+                        override suspend fun universalTypeText(index: Int, text: String): Boolean =
+                            acc.universalPasteAndVerify(index, text)
+                        override suspend fun swipeDirection(direction: String): Boolean =
+                            acc.executeLocalMicroStep(com.gkhackter.aiagent.agent.MicroScriptStep(action = "swipe", targetText = direction))
+                        override suspend fun openAppByName(appName: String): Boolean =
+                            acc.openAppByName(appName).first
+                        override suspend fun pressBack(): Boolean = acc.pressBackGlobal()
+                        override fun isGuardrailBlocked(): String? {
+                            val (pkg, nodes) = acc.collectIndexedUiNodes()
+                            val txt = nodes.joinToString(" ") { it.label }
+                            val res = SecurityGuardrail.evaluateScreen(pkg, txt, false)
+                            return if (res.isAllowed) null else res.reason
+                        }
+                    }
+                    val report = com.gkhackter.aiagent.agent.BatchActionExecutor.executeBatch(actions, driver)
+                    responseJson
+                        .put("ok", report.abortedReason.isEmpty())
+                        .put("executedCount", report.executedCount)
+                        .put("needsSetOfMark", report.needsSetOfMark)
+                        .put("abortedReason", report.abortedReason)
+                }
+            }
+
+            // === GK v5.0 Step 4: Mandatory AI Final Verification Gate (VERIFY_COMPLETE) ===
+            "verify_complete" -> {
+                val goal = call.args.optString("goal", "").ifBlank { title }
+                val summary = call.args.optString("summary", "")
+                val acc = AgentAccessibilityService.instance
+                val uiMap = acc?.buildCompactUiMapV5().orEmpty()
+                val audit = app.plannerClient.verifyTaskComplete(goal, uiMap, summary)
+                val cp = app.longHorizonStateMachine.startOrResume(activeQueueId.coerceAtLeast(1L), goal)
+                val updated = app.longHorizonStateMachine.applyVerificationGate(cp, audit)
+                AgentRuntimeState.setActiveCheckpointSummary("${updated.status}: ${audit.reason}")
+                responseJson
+                    .put("verified", audit.verified)
+                    .put("reason", audit.reason)
+                    .put("missingRequirement", audit.missingRequirement)
+            }
             // === Phase 2: Background Self-App Control Tools ===
             "create_schedule" -> {
                 val sTitle = call.args.optString("title", "GK ऑटो कार्य").ifBlank { "GK ऑटो कार्य" }
@@ -1503,7 +1594,74 @@ class AgentForegroundService : Service() {
         )
     }
 
+    private fun launchMicroAgentScript(scriptId: Long) {
+        serviceScope.launch {
+            val app = GkAiAgentApp.instance
+            val script = app.database.agentDao().getAutomationScriptById(scriptId) ?: return@launch
+            val acc = AgentAccessibilityService.instance
+            if (acc == null) {
+                AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "माइक्रो-स्क्रिप्ट चलाने के लिए Accessibility चालू करें।")
+                return@launch
+            }
+            AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "0-API स्क्रिप्ट शुरू: ${script.name}")
+            val result = app.microScriptEngine.runScript(
+                script = script,
+                bridge = object : com.gkhackter.aiagent.agent.MicroScriptHardwareBridge {
+                    override suspend fun executeLocalStep(step: com.gkhackter.aiagent.agent.MicroScriptStep): Boolean =
+                        acc.executeLocalMicroStep(step)
+
+                    override suspend fun attemptSelfHealWithGear1AndSoM(
+                        scriptName: String,
+                        failedStep: com.gkhackter.aiagent.agent.MicroScriptStep
+                    ): com.gkhackter.aiagent.agent.SelfHealPatch? {
+                        val (pkg, nodes) = acc.collectIndexedUiNodes()
+                        val compactMap = com.gkhackter.aiagent.agent.SetOfMarkEngine.buildCompactUiMap(pkg, nodes)
+                        val jpegSignal = CompletableDeferred<ByteArray?>()
+                        acc.captureSetOfMarkJpeg(nodes) { jpegSignal.complete(it) }
+                        val somJpeg = jpegSignal.await() ?: return null
+                        val healed = app.plannerClient.resolveSetOfMarkStep(
+                            goal = "Self-heal micro script: $scriptName",
+                            failedStepHint = "${failedStep.action} target='${failedStep.targetText}' desc='${failedStep.contentDesc}'",
+                            compactUiMap = compactMap,
+                            somJpegBytes = somJpeg
+                        ) ?: return null
+                        val chosenId = healed.optInt("id", -1)
+                        val chosenNode = nodes.firstOrNull { it.index == chosenId }
+                        return com.gkhackter.aiagent.agent.SelfHealPatch(
+                            newTargetText = healed.optString("targetText", chosenNode?.label.orEmpty()),
+                            newContentDesc = healed.optString("contentDesc", chosenNode?.contentDesc.orEmpty()),
+                            tapX = chosenNode?.centerX ?: -1,
+                            tapY = chosenNode?.centerY ?: -1
+                        )
+                    }
+
+                    override fun isGuardrailBlocked(): String? {
+                        val (pkg, nodes) = acc.collectIndexedUiNodes()
+                        val txt = nodes.joinToString(" ") { it.label }
+                        val res = SecurityGuardrail.evaluateScreen(pkg, txt, false)
+                        return if (res.isAllowed) null else res.reason
+                    }
+                }
+            )
+            AgentRuntimeState.addFeedItem(FeedItemType.ACTION_MILESTONE, "स्क्रिप्ट '${script.name}': ${result.message}")
+        }
+    }
+
     companion object {
+        const val ACTION_RUN_MICRO_SCRIPT = "com.gkhackter.aiagent.ACTION_RUN_MICRO_SCRIPT"
+        const val EXTRA_SCRIPT_ID = "extra_script_id"
+
+        fun runMicroScript(context: Context, scriptId: Long) {
+            val intent = Intent(context, AgentForegroundService::class.java).apply {
+                action = ACTION_RUN_MICRO_SCRIPT
+                putExtra(EXTRA_SCRIPT_ID, scriptId)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
         private const val CHANNEL_SERVICE_ID = "gk_agent_fgs_channel"
         private const val CHANNEL_WAKE_ID = "gk_agent_wake_channel"
         private const val NOTIFICATION_ID = 1001

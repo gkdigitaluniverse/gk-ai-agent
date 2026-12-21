@@ -188,3 +188,58 @@ data class ChatMessageEntity(
     val timestampLabel: String,
     val createdAtMs: Long = System.currentTimeMillis()
 )
+
+
+/**
+ * GK v5.0 Step 2: 0-API Local Micro-Agent Automation Script with Auto Self-Healing.
+ */
+enum class ScriptTriggerType {
+    ON_TEXT_APPEARS,
+    SCHEDULE_DAILY,
+    MANUAL_RUN
+}
+
+@Entity(tableName = "automation_scripts")
+data class AutomationScriptEntity(
+    @PrimaryKey(autoGenerate = true)
+    val scriptId: Long = 0,
+    val name: String,
+    val description: String = "",
+    val triggerType: String = ScriptTriggerType.MANUAL_RUN.name,
+    val triggerValue: String = "",
+    val targetPackage: String = "",
+    val stepsJson: String = "[]",
+    val isEnabled: Boolean = true,
+    val runCount: Int = 0,
+    val selfHealCount: Int = 0,
+    val lastRunEpochMs: Long = 0L,
+    val lastResult: String = "",
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * GK v5.0 Step 4: 10-Hour Long-Horizon Task State Machine Checkpoint.
+ */
+enum class CheckpointStatus {
+    ACTIVE,
+    PAUSED_LOADING,
+    VERIFYING,
+    COMPLETED,
+    FAILED
+}
+
+@Entity(tableName = "task_checkpoints")
+data class TaskCheckpointEntity(
+    @PrimaryKey(autoGenerate = true)
+    val checkpointId: Long = 0,
+    val taskId: Long = 0,
+    val goal: String,
+    val completedStepsJson: String = "[]",
+    val collectedDataJson: String = "{}",
+    val nextStep: String = "",
+    val status: String = CheckpointStatus.ACTIVE.name,
+    val iterationCount: Int = 0,
+    val verifyAttempts: Int = 0,
+    val lastVerifyReason: String = "",
+    val updatedAtEpochMs: Long = System.currentTimeMillis()
+)

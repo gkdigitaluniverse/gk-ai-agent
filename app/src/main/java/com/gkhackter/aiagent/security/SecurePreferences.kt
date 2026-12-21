@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.gkhackter.aiagent.api.ThreeGearModelRouter
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -17,9 +18,11 @@ data class ApiKeyEntry(
 )
 
 /**
- * Stores encrypted API key pool (3+ subscription accounts), Jarvis voice & silent mode,
- * Smart Anti-Theft Guard settings, OK GK Wake-Word toggle, Supabase bridge settings,
- * custom alert name, overlay coordinates, language, onboarding state, and model failover lists.
+ * GK v5.0 Encrypted Preferences:
+ * - Multi-account API key pool (3+ accounts)
+ * - 3-Gear Model Router chains (Gear 1 Fast Clicker, Gear 2 Deep Coder, Gear 3 Live Voice)
+ * - Automatic purge of any legacy 2.5 models
+ * - Voice, Silent mode, Anti-Theft, Wake-Word ("जय श्री राम"), Mode 2 Watchdog, MediaProjection 1 FPS toggle
  */
 class SecurePreferences(context: Context) {
 
@@ -44,23 +47,19 @@ class SecurePreferences(context: Context) {
 
     var geminiApiKey: String
         get() {
-            val legacy = prefs.getString(KEY_GEMINI_API, "")?.trim() ?: ""
-            if (legacy.isNotEmpty()) return legacy
-            return getApiKeyPool().firstOrNull { it.enabled && it.apiKey.isNotBlank() }?.apiKey ?: ""
+            val direct = prefs.getString(KEY_GEMINI_API, "")?.trim().orEmpty()
+            if (direct.isNotEmpty()) return direct
+            return getApiKeyPool().firstOrNull { it.enabled && it.apiKey.isNotBlank() }?.apiKey.orEmpty()
         }
         set(value) {
-            val trimmed = value.trim()
-            prefs.edit().putString(KEY_GEMINI_API, trimmed).apply()
-            if (trimmed.isNotEmpty()) {
+            val clean = value.trim()
+            prefs.edit().putString(KEY_GEMINI_API, clean).apply()
+            if (clean.isNotEmpty()) {
                 val pool = getApiKeyPool().toMutableList()
-                val existingIdx = pool.indexOfFirst { it.apiKey == trimmed }
+                val existingIdx = pool.indexOfFirst { it.apiKey == clean }
                 if (existingIdx == -1) {
-                    if (pool.isEmpty()) {
-                        pool.add(ApiKeyEntry(label = "Account 1 (Primary)", apiKey = trimmed))
-                    } else {
-                        pool[0] = pool[0].copy(apiKey = trimmed, enabled = true)
-                    }
-                    saveApiKeyPoolInternal(pool)
+                    pool.add(0, ApiKeyEntry(label = "अकाउंट 1", apiKey = clean, enabled = true))
+                    saveApiKeyPool(pool)
                 }
             }
         }
@@ -73,70 +72,63 @@ class SecurePreferences(context: Context) {
                 val arr = JSONArray(raw)
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val key = obj.optString("apiKey", "").trim()
-                    if (key.isEmpty()) continue
-                    parsed.add(
-                        ApiKeyEntry(
-                            id = obj.optString("id", UUID.randomUUID().toString()),
-                            label = obj.optString("label", "Account ${i + 1}").ifBlank { "Account ${i + 1}" },
-                            apiKey = key,
-                            enabled = obj.optBoolean("enabled", true),
-                            tier = obj.optString("tier", "SUBSCRIPTION")
+                    val key = obj.optString("apiKey").trim()
+                    if (key.isNotEmpty()) {
+                        parsed.add(
+                            ApiKeyEntry(
+                                id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                                label = obj.optString("label").ifBlank { "अकाउंट ${i + 1}" },
+                                apiKey = key,
+                                enabled = obj.optBoolean("enabled", true),
+                                tier = obj.optString("tier").ifBlank { "SUBSCRIPTION" }
+                            )
                         )
-                    )
+                    }
                 }
             } catch (_: Throwable) {
             }
         }
         if (parsed.isEmpty()) {
-            val legacy = prefs.getString(KEY_GEMINI_API, "")?.trim() ?: ""
+            val legacy = prefs.getString(KEY_GEMINI_API, "")?.trim().orEmpty()
             if (legacy.isNotEmpty()) {
-                val migrated = listOf(ApiKeyEntry(label = "Account 1 (Primary)", apiKey = legacy))
-                saveApiKeyPoolInternal(migrated)
-                return migrated
+                parsed.add(ApiKeyEntry(label = "अकाउंट 1", apiKey = legacy, enabled = true))
             }
         }
         return parsed
     }
 
     fun saveApiKeyPool(entries: List<ApiKeyEntry>) {
-        val cleaned = entries
-            .mapNotNull { entry ->
-                val trimmedKey = entry.apiKey.trim()
-                if (trimmedKey.isEmpty()) null
-                else entry.copy(
-                    apiKey = trimmedKey,
-                    label = entry.label.trim().ifEmpty { "Account" }
-                )
-            }
-        saveApiKeyPoolInternal(cleaned)
-        val primary = cleaned.firstOrNull { it.enabled }?.apiKey ?: cleaned.firstOrNull()?.apiKey ?: ""
-        prefs.edit().putString(KEY_GEMINI_API, primary).apply()
-    }
-
-    private fun saveApiKeyPoolInternal(entries: List<ApiKeyEntry>) {
         val arr = JSONArray()
-        entries.forEach { e ->
+        entries.filter { it.apiKey.isNotBlank() }.forEach { entry ->
             arr.put(
                 JSONObject()
-                    .put("id", e.id)
-                    .put("label", e.label)
-                    .put("apiKey", e.apiKey)
-                    .put("enabled", e.enabled)
-                    .put("tier", e.tier)
+                    .put("id", entry.id)
+                    .put("label", entry.label.trim().ifBlank { "अकाउंट" })
+                    .put("apiKey", entry.apiKey.trim())
+                    .put("enabled", entry.enabled)
+                    .put("tier", entry.tier)
             )
         }
-        prefs.edit().putString(KEY_API_KEY_POOL, arr.toString()).apply()
+        val firstEnabled = entries.firstOrNull { it.enabled && it.apiKey.isNotBlank() }?.apiKey.orEmpty()
+        prefs.edit()
+            .putString(KEY_API_KEY_POOL, arr.toString())
+            .putString(KEY_GEMINI_API, firstEnabled)
+            .apply()
     }
 
-    fun addApiKey(label: String, apiKey: String, tier: String = "SUBSCRIPTION"): List<ApiKeyEntry> {
-        val trimmed = apiKey.trim()
-        if (trimmed.isEmpty()) return getApiKeyPool()
-        val current = getApiKeyPool().toMutableList()
-        val finalLabel = label.trim().ifEmpty { "Account ${current.size + 1}" }
-        current.add(ApiKeyEntry(label = finalLabel, apiKey = trimmed, enabled = true, tier = tier))
-        saveApiKeyPool(current)
-        return current
+    fun addOrUpdateApiKey(label: String, apiKey: String, tier: String = "SUBSCRIPTION"): List<ApiKeyEntry> {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) return getApiKeyPool()
+        val list = getApiKeyPool().toMutableList()
+        val cleanLabel = label.trim().ifBlank { "अकाउंट ${list.size + 1}" }
+        val existingIdx = list.indexOfFirst { it.apiKey == cleanKey }
+        if (existingIdx >= 0) {
+            list[existingIdx] = list[existingIdx].copy(label = cleanLabel, enabled = true, tier = tier)
+        } else {
+            list.add(ApiKeyEntry(label = cleanLabel, apiKey = cleanKey, enabled = true, tier = tier))
+        }
+        saveApiKeyPool(list)
+        return list
     }
 
     fun removeApiKey(id: String): List<ApiKeyEntry> {
@@ -153,75 +145,90 @@ class SecurePreferences(context: Context) {
 
     var selectedVoiceName: String
         get() = prefs.getString(KEY_VOICE_NAME, DEFAULT_VOICE_NAME) ?: DEFAULT_VOICE_NAME
-        set(value) = prefs.edit().putString(
-            KEY_VOICE_NAME,
-            if (value in ALLOWED_VOICES) value else DEFAULT_VOICE_NAME
-        ).apply()
+        set(value) {
+            val safe = if (value in ALLOWED_VOICES) value else DEFAULT_VOICE_NAME
+            prefs.edit().putString(KEY_VOICE_NAME, safe).apply()
+        }
 
     var silentLibraryMode: Boolean
         get() = prefs.getBoolean(KEY_SILENT_LIBRARY_MODE, false)
         set(value) = prefs.edit().putBoolean(KEY_SILENT_LIBRARY_MODE, value).apply()
 
-    var wakeWordEnabled: Boolean
-        get() = prefs.getBoolean(KEY_WAKE_WORD_ENABLED, false)
-        set(value) = prefs.edit().putBoolean(KEY_WAKE_WORD_ENABLED, value).apply()
-
     var antiTheftEnabled: Boolean
-        get() = prefs.getBoolean(KEY_ANTI_THEFT_ENABLED, true)
+        get() = prefs.getBoolean(KEY_ANTI_THEFT_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_ANTI_THEFT_ENABLED, value).apply()
 
-    var antiTheftOnlyUnattended: Boolean
+    var antiTheftOnlyWhenUnattended: Boolean
         get() = prefs.getBoolean(KEY_ANTI_THEFT_ONLY_UNATTENDED, true)
         set(value) = prefs.edit().putBoolean(KEY_ANTI_THEFT_ONLY_UNATTENDED, value).apply()
 
-    var antiTheftSensitivity: String
-        get() = prefs.getString(KEY_ANTI_THEFT_SENSITIVITY, "MEDIUM") ?: "MEDIUM"
-        set(value) = prefs.edit().putString(
-            KEY_ANTI_THEFT_SENSITIVITY,
-            if (value in setOf("LOW", "MEDIUM", "HIGH")) value else "MEDIUM"
-        ).apply()
+    var antiTheftMotionThreshold: Float
+        get() = prefs.getFloat(KEY_ANTI_THEFT_SENSITIVITY, 3.2f)
+        set(value) = prefs.edit().putFloat(KEY_ANTI_THEFT_SENSITIVITY, value.coerceIn(1.5f, 8.0f)).apply()
 
     var overlayOrbX: Int
-        get() = prefs.getInt(KEY_ORB_X, -1)
+        get() = prefs.getInt(KEY_ORB_X, 24)
         set(value) = prefs.edit().putInt(KEY_ORB_X, value).apply()
 
-    var appLanguage: String
-        get() = prefs.getString(KEY_APP_LANGUAGE, "hi") ?: "hi"
-        set(value) = prefs.edit().putString(KEY_APP_LANGUAGE, if (value == "en") "en" else "hi").apply()
-
     var overlayOrbY: Int
-        get() = prefs.getInt(KEY_ORB_Y, -1)
+        get() = prefs.getInt(KEY_ORB_Y, 220)
         set(value) = prefs.edit().putInt(KEY_ORB_Y, value).apply()
 
     var userDisplayName: String
-        get() = prefs.getString(KEY_USER_NAME, DEFAULT_USER_NAME) ?: DEFAULT_USER_NAME
+        get() = prefs.getString(KEY_USER_NAME, DEFAULT_USER_NAME)?.trim().orEmpty().ifEmpty { DEFAULT_USER_NAME }
         set(value) = prefs.edit().putString(KEY_USER_NAME, value.trim().ifEmpty { DEFAULT_USER_NAME }).apply()
 
+    var appLanguage: String
+        get() = prefs.getString(KEY_APP_LANGUAGE, "hi") ?: "hi"
+        set(value) = prefs.edit().putString(KEY_APP_LANGUAGE, value).apply()
+
+    var wakeWordEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WAKE_WORD_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_WAKE_WORD_ENABLED, value).apply()
+
+    var liveScreenStream1FpsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_LIVE_SCREEN_1FPS, true)
+        set(value) = prefs.edit().putBoolean(KEY_LIVE_SCREEN_1FPS, value).apply()
+
     var supabaseUrl: String
-        get() = prefs.getString(KEY_SUPABASE_URL, "") ?: ""
+        get() = prefs.getString(KEY_SUPABASE_URL, "")?.trim().orEmpty()
         set(value) = prefs.edit().putString(KEY_SUPABASE_URL, value.trim()).apply()
 
     var supabaseAnonKey: String
-        get() = prefs.getString(KEY_SUPABASE_ANON, "") ?: ""
+        get() = prefs.getString(KEY_SUPABASE_ANON, "")?.trim().orEmpty()
         set(value) = prefs.edit().putString(KEY_SUPABASE_ANON, value.trim()).apply()
 
     var bridgeDeviceId: String
         get() = prefs.getString(KEY_BRIDGE_DEVICE_ID, "gk-android-primary") ?: "gk-android-primary"
         set(value) = prefs.edit().putString(KEY_BRIDGE_DEVICE_ID, value.trim().ifEmpty { "gk-android-primary" }).apply()
 
-    var liveModelFailoverCsv: String
-        get() = prefs.getString(KEY_LIVE_MODELS, DEFAULT_LIVE_MODELS) ?: DEFAULT_LIVE_MODELS
-        set(value) = prefs.edit().putString(KEY_LIVE_MODELS, value.trim().ifEmpty { DEFAULT_LIVE_MODELS }).apply()
+    // Step 1: 3-Gear Model Chains (Zero 2.5 enforced on read & write)
+    var gear1ModelsCsv: String
+        get() {
+            val raw = prefs.getString(KEY_GEAR1_MODELS, DEFAULT_GEAR1_MODELS) ?: DEFAULT_GEAR1_MODELS
+            return sanitizeCsv(raw, DEFAULT_GEAR1_MODELS)
+        }
+        set(value) = prefs.edit().putString(KEY_GEAR1_MODELS, sanitizeCsv(value, DEFAULT_GEAR1_MODELS)).apply()
 
-    var plannerModelFailoverCsv: String
-        get() = prefs.getString(KEY_PLANNER_MODELS, DEFAULT_PLANNER_MODELS) ?: DEFAULT_PLANNER_MODELS
-        set(value) = prefs.edit().putString(KEY_PLANNER_MODELS, value.trim().ifEmpty { DEFAULT_PLANNER_MODELS }).apply()
+    var gear2ModelsCsv: String
+        get() {
+            val raw = prefs.getString(KEY_GEAR2_MODELS, DEFAULT_GEAR2_MODELS) ?: DEFAULT_GEAR2_MODELS
+            return sanitizeCsv(raw, DEFAULT_GEAR2_MODELS)
+        }
+        set(value) = prefs.edit().putString(KEY_GEAR2_MODELS, sanitizeCsv(value, DEFAULT_GEAR2_MODELS)).apply()
+
+    var gear3LiveModelsCsv: String
+        get() {
+            val raw = prefs.getString(KEY_GEAR3_LIVE_MODELS, DEFAULT_GEAR3_LIVE_MODELS) ?: DEFAULT_GEAR3_LIVE_MODELS
+            return sanitizeCsv(raw, DEFAULT_GEAR3_LIVE_MODELS)
+        }
+        set(value) = prefs.edit().putString(KEY_GEAR3_LIVE_MODELS, sanitizeCsv(value, DEFAULT_GEAR3_LIVE_MODELS)).apply()
 
     var mode1Enabled: Boolean
         get() = prefs.getBoolean(KEY_MODE1_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_MODE1_ENABLED, value).apply()
 
-    var mode2Enabled: Boolean
+    var mode2OfflineWatchdogEnabled: Boolean
         get() = prefs.getBoolean(KEY_MODE2_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_MODE2_ENABLED, value).apply()
 
@@ -247,16 +254,37 @@ class SecurePreferences(context: Context) {
         return next
     }
 
-    fun getLiveModels(): List<String> =
-        liveModelFailoverCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+    fun getGear1FastClickerModels(): List<String> =
+        ThreeGearModelRouter.sanitizeModelList(
+            gear1ModelsCsv.split(","),
+            ThreeGearModelRouter.DEFAULT_GEAR_1_MODELS
+        )
 
-    fun getPlannerModels(): List<String> =
-        plannerModelFailoverCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+    fun getGear2DeepCoderModels(): List<String> =
+        ThreeGearModelRouter.sanitizeModelList(
+            gear2ModelsCsv.split(","),
+            ThreeGearModelRouter.DEFAULT_GEAR_2_MODELS
+        )
+
+    fun getGear3LiveVoiceModels(): List<String> =
+        ThreeGearModelRouter.sanitizeModelList(
+            gear3LiveModelsCsv.split(","),
+            ThreeGearModelRouter.DEFAULT_GEAR_3_MODELS
+        )
+
+    private fun sanitizeCsv(raw: String, fallback: String): String {
+        val items = raw.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !ThreeGearModelRouter.isForbiddenModel(it) }
+            .distinct()
+        return if (items.isEmpty()) fallback else items.joinToString(",")
+    }
 
     companion object {
+        private const val PREFS_FILE_NAME = "gk_ai_agent_secure_prefs"
         private const val KEY_APP_LANGUAGE = "app_language"
         private const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
-        private const val PREFS_FILE_NAME = "gk_ai_agent_secure_prefs"
+        private const val KEY_LIVE_SCREEN_1FPS = "live_screen_1fps_enabled"
         private const val KEY_GEMINI_API = "gemini_api_key"
         private const val KEY_API_KEY_POOL = "gemini_api_key_pool_json"
         private const val KEY_VOICE_NAME = "live_voice_name"
@@ -270,8 +298,9 @@ class SecurePreferences(context: Context) {
         private const val KEY_SUPABASE_URL = "supabase_url"
         private const val KEY_SUPABASE_ANON = "supabase_anon_key"
         private const val KEY_BRIDGE_DEVICE_ID = "bridge_device_id"
-        private const val KEY_LIVE_MODELS = "live_models_csv"
-        private const val KEY_PLANNER_MODELS = "planner_models_csv"
+        private const val KEY_GEAR1_MODELS = "v5_gear1_fast_clicker_csv"
+        private const val KEY_GEAR2_MODELS = "v5_gear2_deep_coder_csv"
+        private const val KEY_GEAR3_LIVE_MODELS = "v5_gear3_live_voice_csv"
         private const val KEY_MODE1_ENABLED = "mode1_enabled"
         private const val KEY_MODE2_ENABLED = "mode2_enabled"
         private const val KEY_BLACK_OVERLAY = "black_overlay_enabled"
@@ -283,9 +312,9 @@ class SecurePreferences(context: Context) {
         const val DEFAULT_VOICE_NAME = "Charon"
         val ALLOWED_VOICES = listOf("Charon", "Fenrir", "Puck", "Aoede", "Kore")
 
-        const val DEFAULT_LIVE_MODELS =
-            "gemini-2.5-flash-native-audio-preview-12-2025,gemini-2.5-flash-native-audio-dialog,gemini-3.8-live,gemini-4-live,gemini-3-flash-live,gemini-3.8-live-extended-thinking"
-        const val DEFAULT_PLANNER_MODELS =
-            "gemma-4-31b,gemma-4-26b,gemini-3.5-flash-lite,gemini-3.1-flash-lite"
+        const val DEFAULT_GEAR1_MODELS = "gemma-4-26b-a4b-it,gemma-4-31b-it"
+        const val DEFAULT_GEAR2_MODELS = "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemma-4-31b-it"
+        const val DEFAULT_GEAR3_LIVE_MODELS =
+            "gemini-4-live,gemini-3.8-live,gemini-3-flash-live,gemini-3.8-live-extended-thinking"
     }
 }

@@ -12,16 +12,15 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 5-Step Zero-Amnesia Auto-Resume Lifecycle Manager (GK v4.1):
- * - Injects Split Memory:
- *   * Fresh New Chat -> ONLY User Profile Memory (never hijacks back to old tasks!).
- *   * Resumed Old Chat / 9.5m Reconnect -> User Profile Memory + THAT chat's compressed memory!
- * - Integrates Multi-Account ApiKeyPoolManager: auto-rotates to the next subscription key on 429/401/403.
+ * GK v5.0 Zero-Amnesia Auto-Resume Lifecycle Manager using Gear 3 (Live Voice Companion):
+ * - Uses ThreeGearModelRouter.selectGear3LiveVoice() (gemini-4-live -> gemini-3.8-live -> ...).
+ * - Multi-account ApiKeyPoolManager rotation on 429/401/403.
+ * - Split Memory injection + proactive 9.5m seamless reconnect.
  */
 class SessionLifecycleManager(
     private val scope: CoroutineScope,
     private val prefs: SecurePreferences,
-    private val failover: ModelFailoverManager,
+    private val router: ThreeGearModelRouter,
     private val keyPool: ApiKeyPoolManager,
     private val memoryLogger: MemoryLogger,
     private val liveClient: GeminiLiveClient,
@@ -32,28 +31,17 @@ class SessionLifecycleManager(
     private var reconnectJob: Job? = null
     private var lastResumptionHandle: String? = null
 
-    @Volatile
-    private var activeGoal: String = ""
-    @Volatile
-    private var lastAction: String = "प्रारंभ"
-    @Volatile
-    private var activeQueueId: Long = 0L
-    @Volatile
-    private var activeChatId: Long = 0L
-    @Volatile
-    private var isFreshNewChat: Boolean = false
-    @Volatile
-    private var allowTaskComplete: Boolean = false
-    @Volatile
-    private var currentModelId: String = ""
-    @Volatile
-    private var currentKeyId: String? = null
-    @Volatile
-    private var resetCount: Int = 0
-    @Volatile
-    private var consecutiveErrors: Int = 0
-    @Volatile
-    private var isRunning: Boolean = false
+    @Volatile private var activeGoal: String = ""
+    @Volatile private var lastAction: String = "प्रारंभ"
+    @Volatile private var activeQueueId: Long = 0L
+    @Volatile private var activeChatId: Long = 0L
+    @Volatile private var isFreshNewChat: Boolean = false
+    @Volatile private var allowTaskComplete: Boolean = false
+    @Volatile private var currentModelId: String = ""
+    @Volatile private var currentKeyId: String? = null
+    @Volatile private var resetCount: Int = 0
+    @Volatile private var consecutiveErrors: Int = 0
+    @Volatile private var isRunning: Boolean = false
     private val isReconnecting = AtomicBoolean(false)
 
     fun startSession(
@@ -108,7 +96,6 @@ class SessionLifecycleManager(
         isReconnecting.set(false)
         keyPool.markKeySuccess(currentKeyId)
 
-        // Inject Split Memory: Profile-only for fresh New Chat; Profile + Chat Memory for resumed chat / reconnect!
         scope.launch(Dispatchers.IO) {
             val bootstrap = try {
                 memoryLogger.buildContextBootstrapBlock(
@@ -142,7 +129,6 @@ class SessionLifecycleManager(
     fun onConnectionError(code: Int, isPoisoned1011: Boolean, systemInstruction: String) {
         if (!isRunning) return
 
-        // Multi-account auto-rotation on quota/auth errors
         if (code == 429 || code == 401 || code == 403) {
             keyPool.markKeyFailed(currentKeyId, code, "Live API $code")
             if (!keyPool.hasAnyUsableKey()) {
@@ -151,13 +137,13 @@ class SessionLifecycleManager(
             }
             AgentRuntimeState.addFeedItem(
                 FeedItemType.SYSTEM_ALERT,
-                "🔄 API Key कोटा/त्रुटि ($code) — अगले अकाउंट पर ऑटो-स्विच हो रहा है..."
+                "API Key कोटा/त्रुटि ($code) — अगले अकाउंट पर ऑटो-स्विच हो रहा है..."
             )
         }
 
         if (code == 429 || code == 1007 || code == 1008 || isPoisoned1011) {
-            val failedModel = currentModelId.ifBlank { failover.selectLiveModel() }
-            failover.markModelRateLimitedOrFailed(failedModel)
+            val failedModel = currentModelId.ifBlank { router.selectGear3LiveVoice() }
+            router.markModelRateLimitedOrFailed(failedModel)
         }
 
         consecutiveErrors += 1
@@ -238,8 +224,9 @@ class SessionLifecycleManager(
             return
         }
         currentKeyId = selectedKey?.id
-        val modelId = failover.selectLiveModel()
+        val modelId = router.selectGear3LiveVoice()
         currentModelId = modelId
+        AgentRuntimeState.setActiveModelAndGear(modelId, ModelGear.GEAR_3_LIVE_VOICE.label)
         val handle = if (useResumptionHandle) lastResumptionHandle else null
         liveClient.connect(
             apiKey = apiKey,

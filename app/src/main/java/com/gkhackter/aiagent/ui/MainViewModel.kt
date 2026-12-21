@@ -19,12 +19,13 @@ import com.gkhackter.aiagent.agent.LiveConnectionState
 import com.gkhackter.aiagent.agent.MissionStepUi
 import com.gkhackter.aiagent.agent.RecurrenceCalculator
 import com.gkhackter.aiagent.api.ApiKeyStatusSnapshot
-import com.gkhackter.aiagent.api.GeminiPlannerClient
-import com.gkhackter.aiagent.api.ModelFailoverManager
 import com.gkhackter.aiagent.api.SupabaseRealtimeBridge
+import com.gkhackter.aiagent.data.AutomationScriptEntity
 import com.gkhackter.aiagent.data.ChatSessionEntity
 import com.gkhackter.aiagent.data.RecurrenceType
 import com.gkhackter.aiagent.data.ScheduleEntity
+import com.gkhackter.aiagent.data.ScriptTriggerType
+import com.gkhackter.aiagent.data.TaskCheckpointEntity
 import com.gkhackter.aiagent.data.TaskQueueEntity
 import com.gkhackter.aiagent.security.ApiKeyEntry
 import com.gkhackter.aiagent.service.AgentAccessibilityService
@@ -44,8 +45,7 @@ data class PermissionStatusSnapshot(
     val micEnabled: Boolean = false,
     val notificationsEnabled: Boolean = false,
     val exactAlarmEnabled: Boolean = false,
-    val batteryUnrestricted: Boolean = false,
-    val fullScreenIntentEnabled: Boolean = false
+    val batteryUnrestricted: Boolean = false
 ) {
     val readyCount: Int
         get() = listOf(
@@ -54,276 +54,262 @@ data class PermissionStatusSnapshot(
             micEnabled,
             notificationsEnabled,
             exactAlarmEnabled,
-            batteryUnrestricted,
-            fullScreenIntentEnabled
+            batteryUnrestricted
         ).count { it }
 
-    val totalCount: Int = 7
-    val allReady: Boolean get() = readyCount == totalCount
-    val coreLiveReady: Boolean get() = accessibilityEnabled && overlayEnabled && micEnabled
+    val allCoreReady: Boolean
+        get() = accessibilityEnabled && overlayEnabled && micEnabled && notificationsEnabled
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val app = application as GkAiAgentApp
+    private val app: GkAiAgentApp = application as GkAiAgentApp
     private val dao = app.database.agentDao()
     private val prefs = app.securePrefs
     private val keyPool = app.apiKeyPoolManager
-    private val failover = ModelFailoverManager(prefs)
-    private val plannerClient = GeminiPlannerClient(failover, keyPool)
-    private val supabaseBridge = SupabaseRealtimeBridge(prefs)
+    private val router = app.threeGearRouter
+    private val plannerClient = app.plannerClient
 
-    // Live reactive runtime state
     val connectionState: StateFlow<LiveConnectionState> = AgentRuntimeState.connectionState
     val visualState: StateFlow<JarvisVisualState> = AgentRuntimeState.visualState
-    val statusBanner: StateFlow<String> = AgentRuntimeState.statusBanner
+    val statusText: StateFlow<String> = AgentRuntimeState.statusText
     val activeModel: StateFlow<String> = AgentRuntimeState.activeModel
+    val activeGearLabel: StateFlow<String> = AgentRuntimeState.activeGearLabel
     val activeKeyLabel: StateFlow<String> = AgentRuntimeState.activeKeyLabel
-    val lastError: StateFlow<String?> = AgentRuntimeState.lastError
-    val isMicMuted: StateFlow<Boolean> = AgentRuntimeState.isMicMuted
-    val isSilentLibraryMode: StateFlow<Boolean> = AgentRuntimeState.isSilentLibraryMode
-    val isAntiTheftEnabled: StateFlow<Boolean> = AgentRuntimeState.isAntiTheftEnabled
+    val liveScreen1FpsActive: StateFlow<Boolean> = AgentRuntimeState.liveScreen1FpsActive
+    val activeCheckpointSummary: StateFlow<String> = AgentRuntimeState.activeCheckpointSummary
+    val micMuted: StateFlow<Boolean> = AgentRuntimeState.micMuted
+    val silentLibraryMode: StateFlow<Boolean> = AgentRuntimeState.silentLibraryMode
+    val antiTheftEnabled: StateFlow<Boolean> = AgentRuntimeState.antiTheftEnabled
     val selectedVoiceName: StateFlow<String> = AgentRuntimeState.selectedVoiceName
-    val isSessionActive: StateFlow<Boolean> = AgentRuntimeState.isSessionActive
     val liveCaption: StateFlow<String> = AgentRuntimeState.liveCaption
     val currentStepLabel: StateFlow<String> = AgentRuntimeState.currentStepLabel
     val audioAmplitude: StateFlow<Float> = AgentRuntimeState.audioAmplitude
     val totalTokensUsed: StateFlow<Long> = AgentRuntimeState.totalTokensUsed
+    val feed: StateFlow<List<AgentFeedItem>> = AgentRuntimeState.feed
     val missionSteps: StateFlow<List<MissionStepUi>> = AgentRuntimeState.missionSteps
-    val liveFeed: StateFlow<List<AgentFeedItem>> = AgentRuntimeState.feed
-
-    // Phase 2: Gemini-style Chat History
-    val activeChatId: StateFlow<Long> = AgentRuntimeState.activeChatId
-    val activeChatTitle: StateFlow<String> = AgentRuntimeState.activeChatTitle
-    val chatSessions: StateFlow<List<ChatSessionEntity>> = dao.observeChatSessions()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val lastError: StateFlow<String?> = AgentRuntimeState.lastError
+    val autoPermCount: StateFlow<Int> = AgentRuntimeState.autoPermissionClicks
 
     val schedules: StateFlow<List<ScheduleEntity>> = dao.observeSchedules()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val taskQueue: StateFlow<List<TaskQueueEntity>> = dao.observeTaskQueue()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val memoryText: StateFlow<String> = app.memoryLogger.memoryText
+    val automationScripts: StateFlow<List<AutomationScriptEntity>> = dao.observeAutomationScripts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _onboardingDone = MutableStateFlow(prefs.onboardingCompleted)
-    val onboardingDone: StateFlow<Boolean> = _onboardingDone.asStateFlow()
+    val taskCheckpoints: StateFlow<List<TaskCheckpointEntity>> = dao.observeTaskCheckpoints()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _mode1Enabled = MutableStateFlow(prefs.mode1Enabled)
-    val mode1Enabled: StateFlow<Boolean> = _mode1Enabled.asStateFlow()
+    val chatSessions: StateFlow<List<ChatSessionEntity>> = dao.observeChatSessions()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _mode2Enabled = MutableStateFlow(prefs.mode2Enabled)
-    val mode2Enabled: StateFlow<Boolean> = _mode2Enabled.asStateFlow()
+    private val _activeChatId = MutableStateFlow(0L)
+    val activeChatId: StateFlow<Long> = _activeChatId.asStateFlow()
 
-    private val _wakeWordEnabled = MutableStateFlow(prefs.wakeWordEnabled)
-    val wakeWordEnabled: StateFlow<Boolean> = _wakeWordEnabled.asStateFlow()
-
-    private val _appLanguage = MutableStateFlow(prefs.appLanguage)
-    val appLanguage: StateFlow<String> = _appLanguage.asStateFlow()
-
-    private val _blackOverlayEnabled = MutableStateFlow(prefs.blackOverlayEnabled)
-    val blackOverlayEnabled: StateFlow<Boolean> = _blackOverlayEnabled.asStateFlow()
-
-    private val _antiTheftSensitivity = MutableStateFlow(prefs.antiTheftSensitivity)
-    val antiTheftSensitivity: StateFlow<String> = _antiTheftSensitivity.asStateFlow()
-
-    private val _userDisplayName = MutableStateFlow(prefs.userDisplayName)
-    val userDisplayName: StateFlow<String> = _userDisplayName.asStateFlow()
-
-    private val _geminiApiKey = MutableStateFlow(prefs.geminiApiKey)
-    val geminiApiKey: StateFlow<String> = _geminiApiKey.asStateFlow()
-
-    private val _apiKeyPool = MutableStateFlow(prefs.getApiKeyPool())
-    val apiKeyPool: StateFlow<List<ApiKeyEntry>> = _apiKeyPool.asStateFlow()
-
-    private val _apiKeyStatuses = MutableStateFlow(keyPool.getStatusSnapshot())
-    val apiKeyStatuses: StateFlow<List<ApiKeyStatusSnapshot>> = _apiKeyStatuses.asStateFlow()
-
-    private val _supabaseUrl = MutableStateFlow(prefs.supabaseUrl)
-    val supabaseUrl: StateFlow<String> = _supabaseUrl.asStateFlow()
-
-    private val _supabaseAnonKey = MutableStateFlow(prefs.supabaseAnonKey)
-    val supabaseAnonKey: StateFlow<String> = _supabaseAnonKey.asStateFlow()
-
-    private val _liveModelsCsv = MutableStateFlow(prefs.liveModelFailoverCsv)
-    val liveModelsCsv: StateFlow<String> = _liveModelsCsv.asStateFlow()
-
-    private val _plannerModelsCsv = MutableStateFlow(prefs.plannerModelFailoverCsv)
-    val plannerModelsCsv: StateFlow<String> = _plannerModelsCsv.asStateFlow()
-
-    private val _apiTestMessage = MutableStateFlow("")
-    val apiTestMessage: StateFlow<String> = _apiTestMessage.asStateFlow()
-
-    private val _bridgeTestMessage = MutableStateFlow("")
-    val bridgeTestMessage: StateFlow<String> = _bridgeTestMessage.asStateFlow()
-
-    private val _autoPermissionClicks = MutableStateFlow(prefs.autoPermissionClickCount)
-    val autoPermissionClicks: StateFlow<Int> = _autoPermissionClicks.asStateFlow()
+    private val _activeChatTitle = MutableStateFlow("नई चैट")
+    val activeChatTitle: StateFlow<String> = _activeChatTitle.asStateFlow()
 
     private val _permissions = MutableStateFlow(PermissionStatusSnapshot())
     val permissions: StateFlow<PermissionStatusSnapshot> = _permissions.asStateFlow()
 
+    private val _onboardingCompleted = MutableStateFlow(prefs.onboardingCompleted)
+    val onboardingCompleted: StateFlow<Boolean> = _onboardingCompleted.asStateFlow()
+
+    private val _apiKeyPool = MutableStateFlow(prefs.getApiKeyPool())
+    val apiKeyPool: StateFlow<List<ApiKeyEntry>> = _apiKeyPool.asStateFlow()
+
+    private val _apiKeyStatuses = MutableStateFlow(keyPool.getStatusSnapshots())
+    val apiKeyStatuses: StateFlow<List<ApiKeyStatusSnapshot>> = _apiKeyStatuses.asStateFlow()
+
+    private val _apiTestStatus = MutableStateFlow("")
+    val apiTestStatus: StateFlow<String> = _apiTestStatus.asStateFlow()
+
+    private val _bridgeTestStatus = MutableStateFlow("")
+    val bridgeTestStatus: StateFlow<String> = _bridgeTestStatus.asStateFlow()
+
+    private val _mode2Enabled = MutableStateFlow(prefs.mode2OfflineWatchdogEnabled)
+    val mode2Enabled: StateFlow<Boolean> = _mode2Enabled.asStateFlow()
+
+    private val _blackOverlayEnabled = MutableStateFlow(prefs.blackOverlayEnabled)
+    val blackOverlayEnabled: StateFlow<Boolean> = _blackOverlayEnabled.asStateFlow()
+
+    private val _wakeWordEnabled = MutableStateFlow(prefs.wakeWordEnabled)
+    val wakeWordEnabled: StateFlow<Boolean> = _wakeWordEnabled.asStateFlow()
+
+    private val _userDisplayName = MutableStateFlow(prefs.userDisplayName)
+    val userDisplayName: StateFlow<String> = _userDisplayName.asStateFlow()
+
+    private val _appLanguage = MutableStateFlow(prefs.appLanguage)
+    val appLanguage: StateFlow<String> = _appLanguage.asStateFlow()
+
+    private val _antiTheftOnlyUnattended = MutableStateFlow(prefs.antiTheftOnlyWhenUnattended)
+    val antiTheftOnlyUnattended: StateFlow<Boolean> = _antiTheftOnlyUnattended.asStateFlow()
+
+    private val _gear1ModelsCsv = MutableStateFlow(prefs.gear1ModelsCsv)
+    val gear1ModelsCsv: StateFlow<String> = _gear1ModelsCsv.asStateFlow()
+
+    private val _gear2ModelsCsv = MutableStateFlow(prefs.gear2ModelsCsv)
+    val gear2ModelsCsv: StateFlow<String> = _gear2ModelsCsv.asStateFlow()
+
+    private val _gear3LiveModelsCsv = MutableStateFlow(prefs.gear3LiveModelsCsv)
+    val gear3LiveModelsCsv: StateFlow<String> = _gear3LiveModelsCsv.asStateFlow()
+
+    private val _supabaseUrl = MutableStateFlow(prefs.supabaseUrl)
+    val supabaseUrl: StateFlow<String> = _supabaseUrl.asStateFlow()
+
+    private val _supabaseAnon = MutableStateFlow(prefs.supabaseAnonKey)
+    val supabaseAnon: StateFlow<String> = _supabaseAnon.asStateFlow()
+
+    private val _bridgeDeviceId = MutableStateFlow(prefs.bridgeDeviceId)
+    val bridgeDeviceId: StateFlow<String> = _bridgeDeviceId.asStateFlow()
+
     init {
         refreshPermissions()
-        // Keep UI synced when GK AI uses background self-app control tools
+        refreshKeyStatuses()
         viewModelScope.launch {
-            AgentRuntimeState.mode2Sync.collectLatest { enabled ->
-                _mode2Enabled.value = prefs.mode2Enabled
-            }
-        }
-        viewModelScope.launch {
-            AgentRuntimeState.languageSync.collectLatest {
-                _appLanguage.value = prefs.appLanguage
-            }
-        }
-    }
-
-    // Phase 2: Start Fresh New Chat (Profile Memory ONLY — never pulls old chat tasks!)
-    fun startNewChat() {
-        if (isSessionActive.value) {
-            emergencyStopAll()
-        }
-        app.memoryLogger.resetToFreshNewChat()
-    }
-
-    // Phase 2: Open & Resume an existing past chat from Chat History
-    fun openChatSession(chatId: Long) {
-        if (isSessionActive.value) {
-            emergencyStopAll()
-        }
-        viewModelScope.launch {
-            app.memoryLogger.openExistingChat(chatId)
-        }
-    }
-
-    fun deleteChatSession(chatId: Long) {
-        viewModelScope.launch {
-            app.memoryLogger.deleteChat(chatId)
-        }
-    }
-
-    // Phase 3: Toggle Hands-Free "OK GK" Background Wake-Word
-    fun setWakeWordEnabled(enabled: Boolean) {
-        prefs.wakeWordEnabled = enabled
-        _wakeWordEnabled.value = enabled
-        runCatching {
-            if (enabled) {
-                AgentForegroundService.startWakeWord(getApplication())
+            val latest = dao.getAllChatSessions().firstOrNull()
+            if (latest != null) {
+                loadChatSession(latest.chatId)
             } else {
-                AgentForegroundService.stopWakeWord(getApplication())
+                startFreshNewChat(resetUi = false)
+            }
+        }
+        viewModelScope.launch {
+            chatSessions.collectLatest { sessions ->
+                val active = sessions.firstOrNull { it.chatId == _activeChatId.value }
+                if (active != null) {
+                    _activeChatTitle.value = active.title
+                }
             }
         }
     }
 
     fun refreshPermissions() {
         val ctx = getApplication<Application>()
+        val accessibilityOk = AgentAccessibilityService.isRunning() || isAccessibilityEnabledInSettings(ctx)
+        val overlayOk = Settings.canDrawOverlays(ctx)
+        val micOk = ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else {
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.areNotificationsEnabled()
+        }
+        val alarmOk = ScheduleAlarmManager.canScheduleExactAlarms(ctx)
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val batteryOk = pm.isIgnoringBatteryOptimizations(ctx.packageName)
 
-        val fsiGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            nm.canUseFullScreenIntent()
-        } else {
-            true
-        }
-
-        val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                ctx,
-                android.Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
-
-        val snap = PermissionStatusSnapshot(
-            accessibilityEnabled = AgentAccessibilityService.instance != null,
-            overlayEnabled = Settings.canDrawOverlays(ctx),
-            micEnabled = ContextCompat.checkSelfPermission(
-                ctx,
-                android.Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED,
-            notificationsEnabled = notifGranted,
-            exactAlarmEnabled = ScheduleAlarmManager.canScheduleExactAlarms(ctx),
-            batteryUnrestricted = pm.isIgnoringBatteryOptimizations(ctx.packageName),
-            fullScreenIntentEnabled = fsiGranted
+        _permissions.value = PermissionStatusSnapshot(
+            accessibilityEnabled = accessibilityOk,
+            overlayEnabled = overlayOk,
+            micEnabled = micOk,
+            notificationsEnabled = notifOk,
+            exactAlarmEnabled = alarmOk,
+            batteryUnrestricted = batteryOk
         )
-        _permissions.value = snap
-        _autoPermissionClicks.value = prefs.autoPermissionClickCount
-        refreshKeyPoolState()
-        if (snap.coreLiveReady) {
-            prefs.setupCompleted = true
-        }
-    }
-
-    private fun refreshKeyPoolState() {
-        _apiKeyPool.value = prefs.getApiKeyPool()
-        _geminiApiKey.value = prefs.geminiApiKey
-        _apiKeyStatuses.value = keyPool.getStatusSnapshot()
     }
 
     fun completeOnboarding() {
         prefs.onboardingCompleted = true
-        _onboardingDone.value = true
+        prefs.setupCompleted = true
+        _onboardingCompleted.value = true
     }
 
-    fun startOrStopManualLive(): Boolean {
-        if (isSessionActive.value) {
-            emergencyStopAll()
-            return false
-        }
-        if (prefs.geminiApiKey.isBlank() && prefs.getApiKeyPool().none { it.enabled }) {
-            val err = "कृपया पहले सेटिंग्स टैब में Gemini API Key सेव करें।"
-            AgentRuntimeState.setState(LiveConnectionState.ERROR, err, error = err)
-            AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "⚠️ $err")
-            return false
-        }
-        return runCatching {
-            AgentForegroundService.startManualLive(getApplication())
-            true
-        }.getOrElse { e ->
-            val err = "सर्विस शुरू नहीं हो सकी: ${e.message ?: "त्रुटि"}"
-            AgentRuntimeState.setState(LiveConnectionState.ERROR, err, error = err)
-            AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "⚠️ $err")
-            false
+    fun startFreshNewChat(resetUi: Boolean = true) {
+        viewModelScope.launch {
+            if (resetUi) {
+                AgentForegroundService.stopAll(app)
+            }
+            val newId = app.memoryLogger.createNewChatSession("नई चैट")
+            _activeChatId.value = newId
+            _activeChatTitle.value = "नई चैट"
+            AgentRuntimeState.setActiveChat(newId, "नई चैट", isFresh = true)
+            if (resetUi) {
+                AgentRuntimeState.clearFeed()
+                AgentRuntimeState.setState(LiveConnectionState.DISCONNECTED, "नई चैट तैयार • GK v5.0")
+            }
         }
     }
 
-    fun sendTextCommand(command: String) {
-        val clean = command.trim()
+    fun loadChatSession(chatId: Long) {
+        viewModelScope.launch {
+            val session = dao.getChatSession(chatId) ?: return@launch
+            _activeChatId.value = session.chatId
+            _activeChatTitle.value = session.title
+            AgentRuntimeState.setActiveChat(session.chatId, session.title, isFresh = false)
+            val msgs = dao.getMessagesForChat(chatId)
+            val uiItems = msgs.map { m ->
+                val type = runCatching { FeedItemType.valueOf(m.role) }.getOrDefault(FeedItemType.AI_REPLY)
+                AgentFeedItem(id = m.messageId, type = type, text = m.text, timestamp = m.timestampLabel)
+            }
+            AgentRuntimeState.replaceFeed(uiItems)
+        }
+    }
+
+    fun deleteChatSession(chatId: Long) {
+        viewModelScope.launch {
+            dao.deleteChatSession(chatId)
+            if (_activeChatId.value == chatId) {
+                val remaining = dao.getAllChatSessions().firstOrNull()
+                if (remaining != null) {
+                    loadChatSession(remaining.chatId)
+                } else {
+                    startFreshNewChat(resetUi = true)
+                }
+            }
+        }
+    }
+
+    fun refreshKeyStatuses() {
+        _apiKeyPool.value = prefs.getApiKeyPool()
+        _apiKeyStatuses.value = keyPool.getStatusSnapshots()
+    }
+
+    fun addApiKeyToPool(label: String, apiKey: String) {
+        val clean = apiKey.trim()
         if (clean.isEmpty()) return
-        if (prefs.geminiApiKey.isBlank() && prefs.getApiKeyPool().none { it.enabled }) {
-            val err = "कृपया पहले सेटिंग्स टैब में Gemini API Key सेव करें।"
-            AgentRuntimeState.setState(LiveConnectionState.ERROR, err, error = err)
-            AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "⚠️ $err")
-            return
-        }
-        runCatching {
-            AgentForegroundService.sendTextCommand(getApplication(), clean)
-        }.onFailure { e ->
-            val err = "कमांड भेजा नहीं जा सका: ${e.message ?: "त्रुटि"}"
-            AgentRuntimeState.setState(LiveConnectionState.ERROR, err, error = err)
-            AgentRuntimeState.addFeedItem(FeedItemType.SYSTEM_ALERT, "⚠️ $err")
+        val updated = prefs.addOrUpdateApiKey(label, clean)
+        _apiKeyPool.value = updated
+        refreshKeyStatuses()
+        _apiTestStatus.value = "API Key सेव हो गई। /v1beta/models Auto-Verify चलाएँ।"
+    }
+
+    fun removeApiKeyFromPool(id: String) {
+        _apiKeyPool.value = prefs.removeApiKey(id)
+        refreshKeyStatuses()
+    }
+
+    fun setApiKeyEnabled(id: String, enabled: Boolean) {
+        _apiKeyPool.value = prefs.setApiKeyEnabled(id, enabled)
+        refreshKeyStatuses()
+    }
+
+    fun testAndAutoVerifyModels() {
+        viewModelScope.launch {
+            val activeKey = keyPool.selectActiveKey()?.apiKey ?: prefs.geminiApiKey
+            if (activeKey.isBlank()) {
+                _apiTestStatus.value = "कृपया पहले कम से कम एक Gemini API Key जोड़ें।"
+                return@launch
+            }
+            _apiTestStatus.value = "3-Gear /v1beta/models Auto-Verify चल रहा है..."
+            val res = plannerClient.verifyApiKey(activeKey)
+            _apiTestStatus.value = res.message
+            refreshKeyStatuses()
         }
     }
 
-    fun toggleMicMute() {
-        runCatching { AgentForegroundService.toggleMute(getApplication()) }
+    fun setVoiceName(voice: String) {
+        prefs.selectedVoiceName = voice
+        AgentRuntimeState.setSelectedVoiceName(voice)
     }
 
-    fun setSilentLibraryMode(enabled: Boolean) {
+    fun toggleSilentLibraryMode(enabled: Boolean) {
         prefs.silentLibraryMode = enabled
         AgentRuntimeState.setSilentLibraryMode(enabled)
-        if (isSessionActive.value) {
-            AgentRuntimeState.addFeedItem(
-                FeedItemType.SYSTEM_ALERT,
-                if (enabled) "🔇 लाइब्रेरी साइलेंट मोड चालू — लाइव जवाब स्क्रीन पर दिखेंगे।" else "🔊 आवाज़ फिर से चालू।"
-            )
-        }
-    }
-
-    fun setSelectedVoice(voice: String) {
-        prefs.selectedVoiceName = voice
-        AgentRuntimeState.setSelectedVoiceName(prefs.selectedVoiceName)
+        AgentForegroundService.toggleSilentLibraryMode(app)
     }
 
     fun setAntiTheftEnabled(enabled: Boolean) {
@@ -331,31 +317,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         AgentRuntimeState.setAntiTheftEnabled(enabled)
     }
 
-    fun setAntiTheftSensitivity(level: String) {
-        prefs.antiTheftSensitivity = level
-        _antiTheftSensitivity.value = prefs.antiTheftSensitivity
+    fun setAntiTheftOnlyUnattended(onlyUnattended: Boolean) {
+        prefs.antiTheftOnlyWhenUnattended = onlyUnattended
+        _antiTheftOnlyUnattended.value = onlyUnattended
     }
 
-    fun clearLiveFeed() {
-        AgentRuntimeState.clearFeed()
+    fun setUserDisplayName(name: String) {
+        prefs.userDisplayName = name
+        _userDisplayName.value = prefs.userDisplayName
     }
 
-    fun setMode1(enabled: Boolean) {
-        prefs.mode1Enabled = enabled
-        _mode1Enabled.value = enabled
+    fun setAppLanguage(langCode: String) {
+        prefs.appLanguage = langCode
+        _appLanguage.value = langCode
     }
 
-    fun setAppLanguage(lang: String) {
-        val norm = if (lang == "en") "en" else "hi"
-        prefs.appLanguage = norm
-        _appLanguage.value = norm
-        AgentRuntimeState.syncLanguage(norm)
+    fun setWakeWordEnabled(enabled: Boolean) {
+        prefs.wakeWordEnabled = enabled
+        _wakeWordEnabled.value = enabled
+        if (enabled) {
+            AgentForegroundService.startWakeWordListener(app)
+        } else {
+            AgentForegroundService.stopWakeWordListener(app)
+        }
     }
 
-    fun setMode2(enabled: Boolean) {
-        prefs.mode2Enabled = enabled
+    fun setMode2Enabled(enabled: Boolean) {
+        prefs.mode2OfflineWatchdogEnabled = enabled
         _mode2Enabled.value = enabled
-        AgentRuntimeState.syncMode2(enabled)
     }
 
     fun setBlackOverlayEnabled(enabled: Boolean) {
@@ -363,162 +352,176 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _blackOverlayEnabled.value = enabled
     }
 
-    fun emergencyStopAll() {
-        runCatching { AgentForegroundService.stopAll(getApplication()) }
-        AgentAccessibilityService.instance?.hideAllOverlays()
-        AgentRuntimeState.setState(LiveConnectionState.DISCONNECTED, "तैयार है • बोलें या लिखकर काम दें")
+    fun saveAdvancedSettings(
+        gear1Csv: String,
+        gear2Csv: String,
+        gear3Csv: String,
+        supabaseUrl: String,
+        supabaseAnon: String,
+        deviceId: String
+    ) {
+        prefs.gear1ModelsCsv = gear1Csv
+        prefs.gear2ModelsCsv = gear2Csv
+        prefs.gear3LiveModelsCsv = gear3Csv
+        prefs.supabaseUrl = supabaseUrl
+        prefs.supabaseAnonKey = supabaseAnon
+        prefs.bridgeDeviceId = deviceId
+        _gear1ModelsCsv.value = prefs.gear1ModelsCsv
+        _gear2ModelsCsv.value = prefs.gear2ModelsCsv
+        _gear3LiveModelsCsv.value = prefs.gear3LiveModelsCsv
+        _supabaseUrl.value = prefs.supabaseUrl
+        _supabaseAnon.value = prefs.supabaseAnonKey
+        _bridgeDeviceId.value = prefs.bridgeDeviceId
     }
 
-    fun addSchedule(
+    fun testSupabaseBridge() {
+        viewModelScope.launch {
+            _bridgeTestStatus.value = "कनेक्शन जाँचा जा रहा है..."
+            val bridge = SupabaseRealtimeBridge(prefs)
+            val (_, msg) = bridge.testConnection()
+            _bridgeTestStatus.value = msg
+        }
+    }
+
+    // === GK v5.0 Step 2: 0-API Micro-Agent Scripts ===
+
+    fun createMicroScript(
+        name: String,
+        description: String,
+        triggerType: ScriptTriggerType,
+        triggerValue: String,
+        targetPackage: String,
+        stepsJson: String
+    ) {
+        viewModelScope.launch {
+            dao.insertAutomationScript(
+                AutomationScriptEntity(
+                    name = name.trim().ifEmpty { "GK माइक्रो स्क्रिप्ट" },
+                    description = description.trim(),
+                    triggerType = triggerType.name,
+                    triggerValue = triggerValue.trim(),
+                    targetPackage = targetPackage.trim(),
+                    stepsJson = stepsJson.trim().ifEmpty { "[]" },
+                    isEnabled = true
+                )
+            )
+        }
+    }
+
+    fun toggleMicroScript(script: AutomationScriptEntity, enabled: Boolean) {
+        viewModelScope.launch {
+            dao.updateAutomationScript(script.copy(isEnabled = enabled))
+        }
+    }
+
+    fun deleteMicroScript(script: AutomationScriptEntity) {
+        viewModelScope.launch {
+            dao.deleteAutomationScript(script)
+        }
+    }
+
+    fun runMicroScriptNow(scriptId: Long) {
+        AgentForegroundService.runMicroScript(app, scriptId)
+    }
+
+    // === Live Companion & Schedules ===
+
+    fun startManualLiveSession(prompt: String = "") {
+        AgentForegroundService.startManualLive(app, prompt)
+    }
+
+    fun sendLiveTextCommand(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        if (connectionState.value == LiveConnectionState.DISCONNECTED || connectionState.value == LiveConnectionState.ERROR) {
+            AgentForegroundService.startManualLive(app, clean)
+        } else {
+            AgentForegroundService.sendTextCommand(app, clean)
+        }
+    }
+
+    fun toggleMicMute() {
+        AgentForegroundService.toggleMute(app)
+    }
+
+    fun stopAgentCompletely() {
+        AgentForegroundService.stopAll(app)
+    }
+
+    fun createSchedule(
         title: String,
         promptText: String,
         recurrenceType: RecurrenceType,
         hour: Int,
         minute: Int,
-        daysOfWeekMask: Int = 0b1111111,
-        dayOfMonth: Int = 1,
-        maxDurationMinutes: Int = 60
+        maxDurationMinutes: Int
     ) {
-        if (promptText.isBlank()) return
         viewModelScope.launch {
             val nextTrigger = RecurrenceCalculator.computeNextTriggerEpochMs(
                 recurrenceType = recurrenceType,
                 hour = hour,
-                minute = minute,
-                daysOfWeekMask = daysOfWeekMask,
-                dayOfMonth = dayOfMonth
+                minute = minute
             )
             val entity = ScheduleEntity(
-                title = title.ifBlank { "नया AI कार्य" },
+                title = title.trim().ifEmpty { "GK ऑटो कार्य" },
                 promptText = promptText.trim(),
                 recurrenceType = recurrenceType.name,
-                daysOfWeekMask = daysOfWeekMask,
-                dayOfMonth = dayOfMonth,
                 triggerHour = hour,
                 triggerMinute = minute,
-                maxDurationMinutes = maxDurationMinutes,
+                maxDurationMinutes = maxDurationMinutes.coerceIn(5, 720),
                 isEnabled = true,
                 nextTriggerEpochMs = nextTrigger
             )
-            val id = dao.insertSchedule(entity)
-            ScheduleAlarmManager.scheduleAlarm(getApplication(), entity.copy(scheduleId = id))
+            val newId = dao.insertSchedule(entity)
+            ScheduleAlarmManager.scheduleExact(app, entity.copy(scheduleId = newId))
         }
     }
 
-    fun toggleSchedule(schedule: ScheduleEntity) {
+    fun toggleSchedule(schedule: ScheduleEntity, enabled: Boolean) {
         viewModelScope.launch {
-            val updated = schedule.copy(isEnabled = !schedule.isEnabled)
-            dao.updateSchedule(updated)
-            if (updated.isEnabled) {
-                ScheduleAlarmManager.scheduleAlarm(getApplication(), updated)
+            val updated = if (enabled) {
+                val nextTrigger = RecurrenceCalculator.computeNextTriggerEpochMs(
+                    recurrenceType = RecurrenceType.valueOf(schedule.recurrenceType),
+                    hour = schedule.triggerHour,
+                    minute = schedule.triggerMinute
+                )
+                schedule.copy(isEnabled = true, nextTriggerEpochMs = nextTrigger)
             } else {
-                ScheduleAlarmManager.cancelAlarm(getApplication(), updated.scheduleId)
+                schedule.copy(isEnabled = false)
+            }
+            dao.updateSchedule(updated)
+            if (enabled) {
+                ScheduleAlarmManager.scheduleExact(app, updated)
+            } else {
+                ScheduleAlarmManager.cancel(app, updated.scheduleId)
             }
         }
     }
 
     fun deleteSchedule(schedule: ScheduleEntity) {
         viewModelScope.launch {
-            ScheduleAlarmManager.cancelAlarm(getApplication(), schedule.scheduleId)
+            ScheduleAlarmManager.cancel(app, schedule.scheduleId)
             dao.deleteSchedule(schedule)
         }
     }
 
-    fun saveApiKeyQuick(apiKey: String) {
-        prefs.geminiApiKey = apiKey
-        keyPool.resetKeyHealth()
-        refreshKeyPoolState()
-        _apiTestMessage.value = "API Key सुरक्षित सेव हो गई ✓"
+    fun runScheduleNow(schedule: ScheduleEntity) {
+        AgentForegroundService.enqueueTask(
+            context = app,
+            title = schedule.title,
+            prompt = schedule.promptText,
+            maxMinutes = schedule.maxDurationMinutes,
+            scheduleId = schedule.scheduleId,
+            modeType = schedule.modeType
+        )
     }
 
-    fun addApiKeyToPool(label: String, apiKey: String) {
-        if (apiKey.isBlank()) return
-        prefs.addApiKey(label, apiKey)
-        keyPool.resetKeyHealth()
-        refreshKeyPoolState()
-        _apiTestMessage.value = "नई सब्सक्रिप्शन Key पूल में जुड़ गई ✓"
-    }
-
-    fun removeApiKeyFromPool(id: String) {
-        prefs.removeApiKey(id)
-        keyPool.resetKeyHealth(id)
-        refreshKeyPoolState()
-    }
-
-    fun toggleApiKeyEnabled(id: String, enabled: Boolean) {
-        prefs.setApiKeyEnabled(id, enabled)
-        if (enabled) keyPool.resetKeyHealth(id)
-        refreshKeyPoolState()
-    }
-
-    fun testAllApiKeys() {
-        viewModelScope.launch {
-            val pool = prefs.getApiKeyPool()
-            if (pool.isEmpty()) {
-                _apiTestMessage.value = "पूल में कोई API Key नहीं है।"
-                return@launch
-            }
-            _apiTestMessage.value = "सभी ${pool.size} Keys जाँची जा रही हैं..."
-            var okCount = 0
-            for (entry in pool) {
-                if (!entry.enabled) continue
-                val res = plannerClient.verifyApiKey(entry.apiKey)
-                if (res.success) {
-                    okCount++
-                    keyPool.markKeySuccess(entry.id)
-                } else {
-                    keyPool.markKeyFailed(entry.id, res.statusCode.takeIf { it > 0 } ?: 401, res.message)
-                }
-            }
-            refreshKeyPoolState()
-            _apiTestMessage.value = "जाँच पूर्ण: $okCount/${pool.count { it.enabled }} Keys सक्रिय और तैयार हैं ✓"
-        }
-    }
-
-    fun saveSettings(
-        name: String,
-        apiKey: String,
-        supabaseUrl: String,
-        supabaseAnonKey: String,
-        liveModels: String,
-        plannerModels: String
-    ) {
-        prefs.userDisplayName = name
-        if (apiKey.isNotBlank()) prefs.geminiApiKey = apiKey
-        prefs.supabaseUrl = supabaseUrl
-        prefs.supabaseAnonKey = supabaseAnonKey
-        prefs.liveModelFailoverCsv = liveModels
-        prefs.plannerModelFailoverCsv = plannerModels
-
-        _userDisplayName.value = prefs.userDisplayName
-        _supabaseUrl.value = prefs.supabaseUrl
-        _supabaseAnonKey.value = prefs.supabaseAnonKey
-        _liveModelsCsv.value = prefs.liveModelFailoverCsv
-        _plannerModelsCsv.value = prefs.plannerModelFailoverCsv
-        keyPool.resetKeyHealth()
-        refreshKeyPoolState()
-        _apiTestMessage.value = "सेटिंग्स EncryptedStorage में सुरक्षित सेव हो गईं ✓"
-    }
-
-    fun testGeminiApiKey(candidateKey: String) {
-        viewModelScope.launch {
-            _apiTestMessage.value = "कनेक्शन जाँचा जा रहा है..."
-            val res = plannerClient.verifyApiKey(candidateKey)
-            _apiTestMessage.value = res.message
-        }
-    }
-
-    fun testSupabaseBridge() {
-        viewModelScope.launch {
-            _bridgeTestMessage.value = "Supabase ब्रिज जाँचा जा रहा है..."
-            val (_, msg) = supabaseBridge.testConnection()
-            _bridgeTestMessage.value = msg
-        }
-    }
-
-    fun clearMemory() {
-        viewModelScope.launch {
-            app.memoryLogger.clearMemory()
+    private fun isAccessibilityEnabledInSettings(ctx: Context): Boolean {
+        return try {
+            val enabled = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+            enabled?.contains(ctx.packageName) == true
+        } catch (_: Throwable) {
+            false
         }
     }
 }

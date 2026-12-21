@@ -262,4 +262,26 @@ object AgentRuntimeState {
         _currentStepLabel.value = ""
         _missionSteps.value = emptyList()
     }
+
+    private val _activeGearLabel = MutableStateFlow("Gear 1 • Fast Clicker")
+    val activeGearLabel: StateFlow<String> = _activeGearLabel.asStateFlow()
+
+    private val _liveScreen1FpsActive = MutableStateFlow(false)
+    val liveScreen1FpsActive: StateFlow<Boolean> = _liveScreen1FpsActive.asStateFlow()
+
+    private val _activeCheckpointSummary = MutableStateFlow("")
+    val activeCheckpointSummary: StateFlow<String> = _activeCheckpointSummary.asStateFlow()
+
+    fun setActiveModelAndGear(modelId: String, gearLabel: String) {
+        _activeModel.value = modelId
+        _activeGearLabel.value = gearLabel
+    }
+
+    fun setLiveScreen1FpsActive(active: Boolean) {
+        _liveScreen1FpsActive.value = active
+    }
+
+    fun setActiveCheckpointSummary(summary: String) {
+        _activeCheckpointSummary.value = summary
+    }
 }

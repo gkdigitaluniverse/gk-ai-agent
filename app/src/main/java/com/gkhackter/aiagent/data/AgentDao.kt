@@ -164,4 +164,42 @@ interface AgentDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertChatMessage(message: ChatMessageEntity): Long
+
+    // GK v5.0 Step 2: 0-API Micro-Agent Automation Scripts
+    @Query("SELECT * FROM automation_scripts ORDER BY createdAtMs DESC")
+    fun observeAutomationScripts(): Flow<List<AutomationScriptEntity>>
+
+    @Query("SELECT * FROM automation_scripts ORDER BY createdAtMs DESC")
+    suspend fun getAllAutomationScripts(): List<AutomationScriptEntity>
+
+    @Query("SELECT * FROM automation_scripts WHERE isEnabled = 1 AND triggerType = :triggerType")
+    suspend fun getEnabledScriptsByTrigger(triggerType: String): List<AutomationScriptEntity>
+
+    @Query("SELECT * FROM automation_scripts WHERE scriptId = :scriptId LIMIT 1")
+    suspend fun getAutomationScriptById(scriptId: Long): AutomationScriptEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAutomationScript(script: AutomationScriptEntity): Long
+
+    @Update
+    suspend fun updateAutomationScript(script: AutomationScriptEntity)
+
+    @Delete
+    suspend fun deleteAutomationScript(script: AutomationScriptEntity)
+
+    // GK v5.0 Step 4: 10-Hour Task Checkpoints
+    @Query("SELECT * FROM task_checkpoints ORDER BY updatedAtEpochMs DESC")
+    fun observeTaskCheckpoints(): Flow<List<TaskCheckpointEntity>>
+
+    @Query("SELECT * FROM task_checkpoints WHERE taskId = :taskId LIMIT 1")
+    suspend fun getCheckpointForTask(taskId: Long): TaskCheckpointEntity?
+
+    @Query("SELECT * FROM task_checkpoints WHERE status IN ('ACTIVE', 'PAUSED_LOADING', 'VERIFYING') ORDER BY updatedAtEpochMs DESC LIMIT 1")
+    suspend fun getLatestActiveCheckpoint(): TaskCheckpointEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTaskCheckpoint(checkpoint: TaskCheckpointEntity): Long
+
+    @Query("DELETE FROM task_checkpoints WHERE checkpointId = :checkpointId")
+    suspend fun deleteTaskCheckpoint(checkpointId: Long)
 }
