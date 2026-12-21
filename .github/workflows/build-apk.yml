@@ -33,6 +33,14 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache Robolectric Android-All JARs
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-jars-${{ runner.os }}-sdk34-v2
+          restore-keys: |
+            robolectric-jars-${{ runner.os }}-
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
@@ -68,15 +76,27 @@ jobs:
             exit 1
           }
 
-      - name: Run Unit, Robolectric & Jetpack Compose UI Tests
+      - name: Run Unit, Robolectric & Jetpack Compose UI Tests (Mirror + Retry)
         run: |
           set -o pipefail
-          ./gradlew testDebugUnitTest --stacktrace 2>&1 | tee test_output.log || {
+          PASS=0
+          for attempt in 1 2 3; do
+            echo "=== Unit & Robolectric test attempt $attempt / 3 ==="
+            if ./gradlew testDebugUnitTest --stacktrace \
+              -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2 \
+              2>&1 | tee test_output.log; then
+              PASS=1
+              break
+            fi
+            echo "Attempt $attempt failed; waiting 10s before retry..."
+            sleep 10
+          done
+          if [ "$PASS" -ne 1 ]; then
             grep -E "^e: |FAILED|AssertionError|Unresolved|Exception|Error:" test_output.log | tail -n 25 | while IFS= read -r line; do
               echo "::error::$line"
             done
             exit 1
-          }
+          fi
 
       - name: Build Signed Release & Debug APKs
         env:
@@ -110,7 +130,7 @@ jobs:
             GK-AI-Agent-release-signed.apk \
             GK-AI-Agent-debug.apk \
             --title "GK AI Agent $TAG_NAME" \
-            --notes "Automated verified build of GK AI Agent (Kotlin + Jetpack Compose + Material 3). Verified with Tier 0 Static Analysis (Detekt + Lint), FrozenCoreContractTest, Robolectric/Compose UI tests, and Virtual Phone Emulator CI."
+            --notes "Automated verified build of GK AI Agent (Kotlin + Jetpack Compose + Material 3). Verified with Tier 0 Static Analysis (Detekt + Lint), FrozenCoreContractTest, Robolectric/Compose UI tests, and Virtual Phone Emulator CI with screen-recording proof artifact."
 
   virtual-phone-emulator-test:
     runs-on: ubuntu-latest
@@ -138,7 +158,7 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Boot Virtual Android Phone & Run Instrumented Tests
+      - name: Boot Virtual Android Phone, Record Screen & Run Instrumented Tests
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -146,4 +166,29 @@ jobs:
           profile: pixel_6
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
-          script: ./gradlew connectedDebugAndroidTest --stacktrace
+          script: |
+            mkdir -p test-proof
+            echo "Starting virtual phone screen recording..."
+            adb shell "screenrecord --time-limit 180 --bit-rate 2000000 /sdcard/emulator_test_proof.mp4" &
+            REC_PID=$!
+            set +e
+            ./gradlew connectedDebugAndroidTest --stacktrace
+            TEST_EXIT=$?
+            set -e
+            echo "Stopping screen recording and saving proof..."
+            adb shell pkill -INT screenrecord || true
+            sleep 3
+            kill $REC_PID 2>/dev/null || true
+            adb pull /sdcard/emulator_test_proof.mp4 test-proof/emulator_test_proof.mp4 || true
+            adb exec-out screencap -p > test-proof/emulator_final_screen.png || true
+            ls -lh test-proof/ || true
+            exit $TEST_EXIT
+
+      - name: Upload Virtual Phone Screen Recording Proof
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-test-proof-run-${{ github.run_number }}
+          path: |
+            test-proof/
+            app/build/reports/androidTests/
