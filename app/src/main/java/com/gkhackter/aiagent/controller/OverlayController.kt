@@ -79,7 +79,7 @@ class OverlayController(
         const val HEX_INFO = "#0284C7"
         const val HEX_WARNING = "#D97706"
         const val HEX_DANGER = "#DC2626"
-        const val HEX_DANGER_BRIGHT = HEX_DANGER_BRIGHT
+        const val HEX_DANGER_BRIGHT = "#EF4444"
         const val HEX_SLATE = "#475569"
         const val HEX_SLATE_MUTED = "#94A3B8"
         const val HEX_TEXT_PRIMARY = "#F8FAFC"
