@@ -188,7 +188,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshPermissions() {
         val ctx = getApplication<Application>()
-        val accessibilityOk = AgentAccessibilityService.isRunning() || isAccessibilityEnabledInSettings(ctx)
+        val accessibilityOk = (AgentAccessibilityService.instance != null) || isAccessibilityEnabledInSettings(ctx)
         val overlayOk = Settings.canDrawOverlays(ctx)
         val micOk = ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

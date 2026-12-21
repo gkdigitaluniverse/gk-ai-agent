@@ -94,7 +94,7 @@ object SetOfMarkEngine {
         nodes: List<IndexedUiNode>,
         maxMarks: Int = 35
     ): Bitmap {
-        val out = source.copy(Bitmap.Config.ARGB_8888, true)
+        val out = source.copy(Bitmap.Config.ARGB_8888, true) ?: Bitmap.createBitmap(source.width.coerceAtLeast(1), source.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
 
         val boxPaintRed = Paint(Paint.ANTI_ALIAS_FLAG).apply {

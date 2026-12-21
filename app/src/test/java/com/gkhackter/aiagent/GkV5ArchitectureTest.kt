@@ -22,7 +22,7 @@ import com.gkhackter.aiagent.data.CheckpointStatus
 import com.gkhackter.aiagent.data.ScriptTriggerType
 import com.gkhackter.aiagent.security.SecurePreferences
 import com.gkhackter.aiagent.service.MediaProjectionScreenStreamer
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -80,7 +80,7 @@ class GkV5ArchitectureTest {
     }
 
     @Test
-    fun step2_microAgentScriptEngine_runsZeroApiAndSelfHealsIntoRoomDb() = runTest {
+    fun step2_microAgentScriptEngine_runsZeroApiAndSelfHealsIntoRoomDb() = runBlocking {
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
         val db = Room.inMemoryDatabaseBuilder(ctx, AgentDatabase::class.java)
             .allowMainThreadQueries()
@@ -146,7 +146,7 @@ class GkV5ArchitectureTest {
     }
 
     @Test
-    fun step3_compactUiMap_batchedActions_andSetOfMarkOverlay() = runTest {
+    fun step3_compactUiMap_batchedActions_andSetOfMarkOverlay() = runBlocking {
         val nodes = listOf(
             IndexedUiNode(1, "Search", "", "Button", true, false, 540, 120, 400, 80, 680, 160),
             IndexedUiNode(2, "", "", "ImageButton", true, false, 100, 120, 50, 80, 150, 160),
@@ -195,7 +195,7 @@ class GkV5ArchitectureTest {
     }
 
     @Test
-    fun step4_longHorizonStateMachine_loadingGuard_verifyComplete_and1FpsThrottle() = runTest {
+    fun step4_longHorizonStateMachine_loadingGuard_verifyComplete_and1FpsThrottle() = runBlocking {
         // Smart Loading Guard detects ProgressBar / Hindi loading text
         val loadingNodes = listOf(
             IndexedUiNode(1, "लोड हो रहा है...", "", "ProgressBar", false, false, 360, 640, 300, 600, 420, 680)
