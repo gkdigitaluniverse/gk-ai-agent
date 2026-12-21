@@ -507,7 +507,7 @@ class AgentForegroundService : Service() {
             false
         }
 
-        val selectedModel = failover.selectLiveModel()
+        val selectedModel = failover.selectGear3LiveVoice()
         AgentRuntimeState.setState(
             LiveConnectionState.CONNECTING,
             "GK से जुड़ रहा है...",
@@ -553,8 +553,8 @@ class AgentForegroundService : Service() {
         val liveClient = GeminiLiveClient(object : GeminiLiveListener {
             override fun onSetupComplete() {
                 lastActivityMs = System.currentTimeMillis()
-                val activeNow = activeLifecycleManager?.getCurrentModelId()?.ifBlank { failover.selectLiveModel() }
-                    ?: failover.selectLiveModel()
+                val activeNow = activeLifecycleManager?.getCurrentModelId()?.ifBlank { failover.selectGear3LiveVoice() }
+                    ?: failover.selectGear3LiveVoice()
                 AgentRuntimeState.setState(
                     LiveConnectionState.CONNECTED_LISTENING,
                     if (isUnattendedSchedule) "शेड्यूल सक्रिय: $title" else "GK लाइव • सुन रहा हूँ",
@@ -578,7 +578,7 @@ class AgentForegroundService : Service() {
                                 try {
                                     val planner = GeminiPlannerClient(failover, keyPool)
                                     val key = keyPool.selectActiveKey()?.apiKey ?: app.securePrefs.geminiApiKey
-                                    val steps = planner.planSandboxToBrowserSteps(key, initialPrompt)
+                                    val steps = planner.createPlan(initialPrompt, key)
                                     if (steps.isNotEmpty()) {
                                         app.memoryLogger.upsertMissionPlan(
                                             queueId,
