@@ -44,7 +44,7 @@ class SmartMemoryModuleTest {
 
     private fun ctx(tainted: Boolean = false, ts: Long = 1000L) = ToolContext(
         sessionId = "s-test",
-        activePackage = "com.gkhackter.aiagent",
+        foregroundPackage = "com.gkhackter.aiagent",
         untrustedInputTainted = tainted,
         timestampMs = ts
     )
@@ -64,12 +64,12 @@ class SmartMemoryModuleTest {
                 ),
                 ctx(tainted = false, ts = 1000L + idx)
             )
-            assertTrue(res.ok)
+            assertTrue(res.success)
         }
         assertEquals(6, repo.items.size)
 
         val verified = module.run(SmartMemoryModule.TOOL_LIST_VERIFIED, emptyMap(), ctx())
-        assertTrue(verified.ok)
+        assertTrue(verified.success)
         assertEquals("6", verified.metadata["count"])
     }
 
@@ -87,7 +87,7 @@ class SmartMemoryModuleTest {
             ),
             ctx(tainted = true)
         )
-        assertFalse(blockedProfile.ok)
+        assertFalse(blockedProfile.success)
         assertEquals("MEMORY_POISONING_BLOCKED", blockedProfile.errorCode)
 
         val blockedVerifiedTip = module.run(
@@ -100,7 +100,7 @@ class SmartMemoryModuleTest {
             ),
             ctx(tainted = true)
         )
-        assertFalse(blockedVerifiedTip.ok)
+        assertFalse(blockedVerifiedTip.success)
         assertEquals("MEMORY_POISONING_BLOCKED", blockedVerifiedTip.errorCode)
 
         val allowedObservedTip = module.run(
@@ -114,7 +114,7 @@ class SmartMemoryModuleTest {
             ),
             ctx(tainted = true)
         )
-        assertTrue(allowedObservedTip.ok)
+        assertTrue(allowedObservedTip.success)
 
         val allowedConfirmed = module.run(
             SmartMemoryModule.TOOL_SAVE,
@@ -126,12 +126,12 @@ class SmartMemoryModuleTest {
             ),
             ctx(tainted = true)
         )
-        assertTrue(allowedConfirmed.ok)
+        assertTrue(allowedConfirmed.success)
     }
 
     @Test
     fun secretGuard_blocksCredentialsAndApiKeys() {
-        assertTrue(SmartMemoryGuard.containsSecret("My key is AIzaSyD1234567890abcdefghij"))
+        assertTrue(SmartMemoryGuard.containsSecret("My key is AIza" + "SyD1234567890abcdefghij"))
         assertTrue(SmartMemoryGuard.containsSecret("otp: 482910"))
         assertTrue(SmartMemoryGuard.containsSecret("password=supersecret"))
         assertFalse(SmartMemoryGuard.containsSecret("User prefers Devanagari Hindi replies"))

@@ -191,7 +191,7 @@ class SmartMemoryModule(
             params = listOf(
                 ToolParamSpec("id", "long", "Memory row ID")
             ),
-            defaultRisk = ToolRiskLevel.CONFIRM,
+            defaultRisk = ToolRiskLevel.DELETE,
             allowWhenTainted = false
         )
     )
