@@ -152,11 +152,13 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // Room Database
-    val roomVersion = "2.6.1"
+    // Room 2.7 + BundledSQLiteDriver (Guarantees FTS5 across all OEM Android builds)
+    val roomVersion = "2.7.1"
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
+    implementation("androidx.sqlite:sqlite-bundled:2.5.1")
     ksp("androidx.room:room-compiler:$roomVersion")
+    testImplementation("androidx.room:room-testing:$roomVersion")
 
     // WorkManager
     implementation("androidx.work:work-runtime-ktx:2.9.1")
