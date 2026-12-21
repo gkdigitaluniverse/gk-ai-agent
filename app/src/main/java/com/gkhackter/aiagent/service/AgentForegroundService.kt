@@ -973,7 +973,7 @@ class AgentForegroundService : Service() {
                         override fun isGuardrailBlocked(): String? {
                             val (pkg, nodes) = acc.collectIndexedUiNodes()
                             val txt = nodes.joinToString(" ") { it.label }
-                            val res = SecurityGuardrail.evaluateScreen(pkg, txt, false)
+                            val res = SecurityGuardrail.evaluateScreenAndAction(pkg, txt, false)
                             return if (res.isAllowed) null else res.reason
                         }
                     }
@@ -988,7 +988,7 @@ class AgentForegroundService : Service() {
 
             // === GK v5.0 Step 4: Mandatory AI Final Verification Gate (VERIFY_COMPLETE) ===
             "verify_complete" -> {
-                val goal = call.args.optString("goal", "").ifBlank { title }
+                val goal = call.args.optString("goal", "").ifBlank { mainGoal }
                 val summary = call.args.optString("summary", "")
                 val acc = AgentAccessibilityService.instance
                 val uiMap = acc?.buildCompactUiMapV5().orEmpty()
@@ -1638,7 +1638,7 @@ class AgentForegroundService : Service() {
                     override fun isGuardrailBlocked(): String? {
                         val (pkg, nodes) = acc.collectIndexedUiNodes()
                         val txt = nodes.joinToString(" ") { it.label }
-                        val res = SecurityGuardrail.evaluateScreen(pkg, txt, false)
+                        val res = SecurityGuardrail.evaluateScreenAndAction(pkg, txt, false)
                         return if (res.isAllowed) null else res.reason
                     }
                 }

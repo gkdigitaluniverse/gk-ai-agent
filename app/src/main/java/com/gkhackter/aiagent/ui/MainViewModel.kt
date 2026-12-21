@@ -223,10 +223,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (resetUi) {
                 AgentForegroundService.stopAll(app)
             }
-            val newId = app.memoryLogger.createNewChatSession("नई चैट")
+            app.memoryLogger.resetToFreshNewChat()
+            val newId = dao.insertChatSession(ChatSessionEntity(title = "नई चैट"))
             _activeChatId.value = newId
             _activeChatTitle.value = "नई चैट"
-            AgentRuntimeState.setActiveChat(newId, "नई चैट", isFresh = true)
+            AgentRuntimeState.setActiveChat(newId, "नई चैट")
             if (resetUi) {
                 AgentRuntimeState.clearFeed()
                 AgentRuntimeState.setState(LiveConnectionState.DISCONNECTED, "नई चैट तैयार • GK v5.0")
@@ -239,7 +240,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val session = dao.getChatSession(chatId) ?: return@launch
             _activeChatId.value = session.chatId
             _activeChatTitle.value = session.title
-            AgentRuntimeState.setActiveChat(session.chatId, session.title, isFresh = false)
+            AgentRuntimeState.setActiveChat(session.chatId, session.title)
             val msgs = dao.getMessagesForChat(chatId)
             val uiItems = msgs.map { m ->
                 val type = runCatching { FeedItemType.valueOf(m.role) }.getOrDefault(FeedItemType.AI_REPLY)
@@ -336,9 +337,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefs.wakeWordEnabled = enabled
         _wakeWordEnabled.value = enabled
         if (enabled) {
-            AgentForegroundService.startWakeWordListener(app)
+            AgentForegroundService.startWakeWord(app)
         } else {
-            AgentForegroundService.stopWakeWordListener(app)
+            AgentForegroundService.stopWakeWord(app)
         }
     }
 
