@@ -72,15 +72,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val connectionState: StateFlow<LiveConnectionState> = AgentRuntimeState.connectionState
     val visualState: StateFlow<JarvisVisualState> = AgentRuntimeState.visualState
-    val statusText: StateFlow<String> = AgentRuntimeState.statusText
+    val statusText: StateFlow<String> = AgentRuntimeState.statusBanner
     val activeModel: StateFlow<String> = AgentRuntimeState.activeModel
     val activeGearLabel: StateFlow<String> = AgentRuntimeState.activeGearLabel
     val activeKeyLabel: StateFlow<String> = AgentRuntimeState.activeKeyLabel
     val liveScreen1FpsActive: StateFlow<Boolean> = AgentRuntimeState.liveScreen1FpsActive
     val activeCheckpointSummary: StateFlow<String> = AgentRuntimeState.activeCheckpointSummary
-    val micMuted: StateFlow<Boolean> = AgentRuntimeState.micMuted
-    val silentLibraryMode: StateFlow<Boolean> = AgentRuntimeState.silentLibraryMode
-    val antiTheftEnabled: StateFlow<Boolean> = AgentRuntimeState.antiTheftEnabled
+    val micMuted: StateFlow<Boolean> = AgentRuntimeState.isMicMuted
+    val silentLibraryMode: StateFlow<Boolean> = AgentRuntimeState.isSilentLibraryMode
+    val antiTheftEnabled: StateFlow<Boolean> = AgentRuntimeState.isAntiTheftEnabled
     val selectedVoiceName: StateFlow<String> = AgentRuntimeState.selectedVoiceName
     val liveCaption: StateFlow<String> = AgentRuntimeState.liveCaption
     val currentStepLabel: StateFlow<String> = AgentRuntimeState.currentStepLabel
@@ -89,7 +89,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val feed: StateFlow<List<AgentFeedItem>> = AgentRuntimeState.feed
     val missionSteps: StateFlow<List<MissionStepUi>> = AgentRuntimeState.missionSteps
     val lastError: StateFlow<String?> = AgentRuntimeState.lastError
-    val autoPermCount: StateFlow<Int> = AgentRuntimeState.autoPermissionClicks
 
     val schedules: StateFlow<List<ScheduleEntity>> = dao.observeSchedules()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -474,7 +473,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 nextTriggerEpochMs = nextTrigger
             )
             val newId = dao.insertSchedule(entity)
-            ScheduleAlarmManager.scheduleExact(app, entity.copy(scheduleId = newId))
+            ScheduleAlarmManager.scheduleAlarm(app, entity.copy(scheduleId = newId))
         }
     }
 
@@ -492,16 +491,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             dao.updateSchedule(updated)
             if (enabled) {
-                ScheduleAlarmManager.scheduleExact(app, updated)
+                ScheduleAlarmManager.scheduleAlarm(app, updated)
             } else {
-                ScheduleAlarmManager.cancel(app, updated.scheduleId)
+                ScheduleAlarmManager.cancelAlarm(app, updated.scheduleId)
             }
         }
     }
 
     fun deleteSchedule(schedule: ScheduleEntity) {
         viewModelScope.launch {
-            ScheduleAlarmManager.cancel(app, schedule.scheduleId)
+            ScheduleAlarmManager.cancelAlarm(app, schedule.scheduleId)
             dao.deleteSchedule(schedule)
         }
     }
