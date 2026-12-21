@@ -321,10 +321,19 @@ class FrozenCoreContractTest {
         )
         assertFalse(upi.isAllowed)
 
-        // OTP / SMS never overridable even when sensitiveOverrideActive = true
-        val otp = SecurityGuardrail.evaluateScreenAndAction(
+        // SMS app permanently blocked & non-overridable even when sensitiveOverrideActive = true
+        val sms = SecurityGuardrail.evaluateScreenAndAction(
             packageName = "com.google.android.apps.messaging",
             visibleText = "Your OTP is 482910",
+            sensitiveOverrideActive = true
+        )
+        assertEquals(GuardrailOutcome.BLOCK_PACKAGE, sms.outcome)
+        assertFalse(sms.isUserOverridable)
+
+        // OTP prompt inside any other app pauses & is strictly non-overridable
+        val otp = SecurityGuardrail.evaluateScreenAndAction(
+            packageName = "com.example.app",
+            visibleText = "Enter OTP 482910",
             sensitiveOverrideActive = true
         )
         assertEquals(GuardrailOutcome.PAUSE_CAPTCHA_OR_OTP, otp.outcome)
