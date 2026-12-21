@@ -20,12 +20,14 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * PHASE 1 — STEP 7: Headless Robolectric Compose UI test verifying all reusable
  * UI/UX Pro Max components render and handle clicks cleanly inside GkTheme.
  */
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class GkComponentsTest {
 
     @get:Rule
