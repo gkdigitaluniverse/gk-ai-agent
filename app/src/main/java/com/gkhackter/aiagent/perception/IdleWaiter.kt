@@ -98,7 +98,7 @@ class IdleWaiter(
                     )
                 }
                 // Condition 3: 120 ms twin-hash match
-                if (sawChange && !hashChangedFromPrev && twinElapsedMs >= config.twinHashMs) {
+                if (sawChange && !hashChangedFromPrev && twinElapsedMs >= config.twinHashMs && sample.lastChangeEventMs >= nowMs - config.pollIntervalMs) {
                     return IdleWaitResult(
                         outcome = IdleOutcome.TWIN_HASH_MATCH,
                         waitedMs = elapsedMs,
