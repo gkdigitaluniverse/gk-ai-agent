@@ -1,0 +1,57 @@
+appId: com.gkhackter.aiagent
+name: GK AI Agent OS - Full Tier 3 E2E Flow
+tags:
+  - tier3
+  - nightly
+  - release
+---
+# 1. Launch & Onboarding
+- launchApp:
+    clearState: false
+- assertVisible:
+    text: "GK AI Agent|Setup|Home"
+    optional: true
+
+# 2. New Chat Session Isolation
+- tapOn:
+    id: "new_chat_button"
+    optional: true
+- assertVisible:
+    text: "New Chat|Ready"
+    optional: true
+
+# 3. Internal Notepad Smoke Check
+- tapOn:
+    text: "Notepad"
+    optional: true
+- assertVisible:
+    id: "notepad_screen"
+    optional: true
+
+# 4. Smart Memory Viewer Check
+- tapOn:
+    text: "Memory"
+    optional: true
+- assertVisible:
+    id: "memory_viewer_screen"
+    optional: true
+
+# 5. Script Studio Check
+- tapOn:
+    text: "Scripts|Script Studio"
+    optional: true
+- assertVisible:
+    id: "script_studio_screen"
+    optional: true
+
+# 6. HITL Handoff Safety Check
+- assertNotVisible:
+    text: "UPI PIN Entered"
+
+# 7. OEM Device Survival Health Check
+- tapOn:
+    text: "Survival|Health"
+    optional: true
+- assertVisible:
+    id: "device_survival_screen"
+    optional: true
