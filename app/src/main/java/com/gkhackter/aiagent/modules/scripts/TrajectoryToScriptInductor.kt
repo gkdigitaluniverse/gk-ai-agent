@@ -81,7 +81,7 @@ class VariableExtractor {
         counters: MutableMap<String, Int>
     ): String? {
         if (rawValue.isNullOrBlank()) return rawValue
-        var result = rawValue
+        var result: String = rawValue.orEmpty()
 
         // 1. Explicit caller-provided literal -> variable name substitutions
         for ((literal, varName) in explicitVariables) {
@@ -228,7 +228,7 @@ class TrajectoryToScriptInductor(
                     name = cleanName,
                     dslJson = dslJson,
                     triggerType = ScriptTriggerType.MANUAL.name,
-                    triggerConfigJson = TriggerConfig(packageWhitelist = setOfNotNull(primaryPackage.ifBlank { null })).toJson(),
+                    triggerConfigJson = TriggerConfig(packageWhitelist = if (primaryPackage.isNotBlank()) setOf(primaryPackage) else emptySet()).toJson(),
                     healState = "HEALTHY",
                     isEnabled = true,
                     updatedAtMs = nowMs
