@@ -113,7 +113,7 @@ fun VaultGalleryScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("vault_recording_banner"),
-                shape = RoundedCornerShape(GkDesignTokens.Radius.Button),
+                shape = RoundedCornerShape(GkDesignTokens.Radii.Button),
                 color = GkDesignTokens.Colors.StatusDangerContainerDark,
                 border = BorderStroke(1.dp, GkDesignTokens.Colors.StatusDangerLight)
             ) {
@@ -237,7 +237,7 @@ private fun VaultMediaCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("vault_item_${record.mediaId}"),
-        shape = RoundedCornerShape(GkDesignTokens.Radius.Button),
+        shape = RoundedCornerShape(GkDesignTokens.Radii.Button),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.padding(GkDesignTokens.Spacing.Sm)) {
