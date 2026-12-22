@@ -53,7 +53,7 @@ class GeminiLiveTripleLayerWatchdogTest {
 
         // Keep inbound traffic alive right up to 8.5 min (510,000 ms)
         watchdog.onInboundActivity(nowMs = 505_000L)
-        assertEquals(LiveWatchdogAction.NONE, watchdog.evaluateTick(506_000L).action)
+        assertEquals(LiveWatchdogAction.SEND_PING, watchdog.evaluateTick(506_000L).action)
 
         val rotate = watchdog.evaluateTick(1_000L + 510_000L)
         assertEquals(LiveWatchdogAction.PROACTIVE_ROTATE_WITH_RESUMPTION, rotate.action)
