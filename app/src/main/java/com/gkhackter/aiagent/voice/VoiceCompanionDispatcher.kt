@@ -79,6 +79,10 @@ class VoiceCompanionDispatcher(
         val text = utterance.trim().lowercase()
         if (text.isBlank()) return VoiceDispatchTier.INSTANT_VOICE_ONLY
 
+        if (text.contains("run script") || text.contains("स्क्रिप्ट")) {
+            return VoiceDispatchTier.TIER_0_FAST_SCRIPT
+        }
+
         val heavyMultiAppKeywords = listOf(
             "compare", "research", "download", "backup", "upload", "sync all",
             "build", "export", "report", "multiple", "across apps", "तुलना", "रिपोर्ट"
@@ -96,7 +100,7 @@ class VoiceCompanionDispatcher(
         }
 
         val scriptKeywords = listOf(
-            "run script", "script", "schedule", "timer", "remind", "note ", "स्क्रिप्ट", "नोट"
+            "script", "schedule", "timer", "remind", "note ", "नोट"
         )
         if (scriptKeywords.any { text.contains(it) }) {
             return VoiceDispatchTier.TIER_0_FAST_SCRIPT
