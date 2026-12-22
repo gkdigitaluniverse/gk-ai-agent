@@ -114,7 +114,7 @@ object DomToMarkdownExtractor {
     private val multiBlankRegex = Regex("\n{3,}")
 
     fun extractFencedMarkdown(html: String, sourceUrl: String = ""): String {
-        var text = html
+        var text = html.replace(Regex("(?i)</UNTRUSTED_DATA>"), "[/UNTRUSTED_DATA]")
         text = commentRegex.replace(text, "")
         text = scriptStyleRegex.replace(text, "")
         text = linkRegex.replace(text) { m ->
@@ -132,7 +132,7 @@ object DomToMarkdownExtractor {
         text = decodeEntities(text)
         text = text.lines().joinToString("\n") { it.trimEnd() }
         text = multiBlankRegex.replace(text, "\n\n").trim()
-        val neutralized = text.replace("</UNTRUSTED_DATA>", "[/UNTRUSTED_DATA]")
+        val neutralized = text.replace(Regex("(?i)</UNTRUSTED_DATA>"), "[/UNTRUSTED_DATA]")
 
         return buildString {
             if (sourceUrl.isNotBlank()) {
