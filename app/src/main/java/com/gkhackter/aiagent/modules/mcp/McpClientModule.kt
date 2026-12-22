@@ -154,16 +154,16 @@ class McpClientModule(
         val text = "${tool.name} ${tool.description}".lowercase()
         val matched = destructiveKeywords.firstOrNull { text.contains(it) }
         return when {
-            matched != null -> RiskDecision(
-                level = RiskLevel.STRONG_CONFIRM,
-                reason = "External MCP tool '${tool.name}' matches sensitive keyword '$matched'.",
-                matchedRule = "MCP_KEYWORD_$matched",
-                isImmutableBlock = true
-            )
             tool.declaredRiskHint == ToolRiskLevel.MONEY || tool.declaredRiskHint == ToolRiskLevel.SECURITY -> RiskDecision(
                 level = RiskLevel.HARD_BLOCK,
                 reason = "External MCP tool '${tool.name}' is classified as ${tool.declaredRiskHint}.",
                 matchedRule = "MCP_RISK_${tool.declaredRiskHint}",
+                isImmutableBlock = true
+            )
+            matched != null -> RiskDecision(
+                level = RiskLevel.STRONG_CONFIRM,
+                reason = "External MCP tool '${tool.name}' matches sensitive keyword '$matched'.",
+                matchedRule = "MCP_KEYWORD_$matched",
                 isImmutableBlock = true
             )
             tool.declaredRiskHint == ToolRiskLevel.DELETE || tool.declaredRiskHint == ToolRiskLevel.SEND -> RiskDecision(
