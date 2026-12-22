@@ -205,7 +205,7 @@ class ScriptTriggerEngine(
         private val protectedPackageKeywords = listOf(
             "upi", "paytm", "phonepe", "gpay", "tez", "bhim", "cred",
             "bank", "sbi", "hdfc", "icici", "axis", "kotak", "pnb",
-            "wallet", "razorpay", "stripe", "authenticator"
+            "wallet", "razorpay", "stripe", "authenticator", "paisa", "npci"
         )
 
         fun isProtectedFinancialPackage(packageName: String): Boolean {
